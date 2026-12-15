@@ -1,0 +1,2088 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <!-- Meta tags PWA para instalar en iPhone 12 Safari -->
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <meta name="apple-mobile-web-app-title" content="CoreFix Orden">
+    <meta name="theme-color" content="#0f172a">
+    <title>CoreFix Tulum — Órdenes de Servicio</title>
+
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- html2pdf.js para exportación directa a PDF en iOS Safari / WebApp -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js"></script>
+    <!-- Tipografía Inter -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    fontFamily: {
+                        sans: ['Inter', 'sans-serif'],
+                    }
+                }
+            }
+        }
+    </script>
+
+    <style>
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #0f172a;
+            color: #f8fafc;
+            -webkit-tap-highlight-color: transparent;
+        }
+
+        /* Lienzo de firma táctil */
+        #signature-pad {
+            touch-action: none;
+            cursor: crosshair;
+        }
+
+        /* Animación de sacudida para PIN incorrecto */
+        @keyframes pinShake {
+            0%, 100% { transform: translateX(0); }
+            20%, 60% { transform: translateX(-8px); }
+            40%, 80% { transform: translateX(8px); }
+        }
+        .animate-pin-shake {
+            animation: pinShake 0.35s ease-in-out;
+        }
+
+        /* Contenedor oculto fuera de pantalla con ancho fijo para renderizado impecable de PDF en iPhone */
+        #pdf-offscreen-wrapper {
+            position: fixed;
+            left: -9999px;
+            top: 0;
+            width: 760px;
+            background: #ffffff;
+            z-index: -1;
+            pointer-events: none;
+        }
+
+        /* Optimización estricta para imprimir en 1 sola hoja */
+        @media print {
+            @page {
+                size: letter portrait;
+                margin: 8mm;
+            }
+            html, body {
+                background-color: #ffffff !important;
+                color: #0f172a !important;
+                margin: 0 !important;
+                padding: 0 !important;
+                width: 100% !important;
+                height: auto !important;
+                -webkit-print-color-adjust: exact !important;
+                print-color-adjust: exact !important;
+            }
+            .no-print {
+                display: none !important;
+            }
+            #main-app,
+            #tab-nueva-orden,
+            #step-5-panel,
+            #receipt-preview-box {
+                display: block !important;
+                width: 100% !important;
+                max-width: 100% !important;
+                margin: 0 !important;
+                padding: 0 !important;
+                box-shadow: none !important;
+                border: none !important;
+                background: #ffffff !important;
+            }
+            #receipt-document {
+                width: 100% !important;
+                max-width: 100% !important;
+                border: 1.5px solid #cbd5e1 !important;
+                border-radius: 8px !important;
+                padding: 7mm 9mm !important;
+                margin: 0 auto !important;
+                box-shadow: none !important;
+                page-break-inside: avoid;
+                break-inside: avoid;
+            }
+        }
+    </style>
+</head>
+<body class="min-h-screen flex flex-col">
+
+    <!-- =================================================================== -->
+    <!-- PANTALLA DE BLOQUEO CON PIN (CONTRASEÑA: 2008)                      -->
+    <!-- =================================================================== -->
+    <div id="pin-lock-screen" class="no-print fixed inset-0 z-50 bg-slate-950 text-white flex flex-col items-center justify-center p-5 select-none transition-opacity duration-300">
+        <div class="w-full max-w-xs flex flex-col items-center">
+            <!-- Logo oficial CoreFix Tulum -->
+            <div class="w-28 h-28 mb-2 flex items-center justify-center rounded-2xl bg-white p-2 shadow-xl border border-slate-700 overflow-hidden" data-logo-slot="lock">
+                <img src="Gemini_Generated_Image_i80fk9i80fk9i80f.jpeg" alt="CoreFix Tulum" class="w-full h-full object-contain" onerror="renderFallbackLogo(this.parentElement, 'lock')">
+            </div>
+
+            <p class="text-xs text-slate-400 mt-1 text-center font-medium">Acceso Privado · Ingresa tu PIN de 4 dígitos</p>
+
+            <!-- Indicadores de 4 dígitos -->
+            <div id="pin-dots-container" class="flex items-center justify-center gap-4 my-5">
+                <span class="pin-dot w-4 h-4 rounded-full border-2 border-slate-600 bg-transparent transition-all duration-150"></span>
+                <span class="pin-dot w-4 h-4 rounded-full border-2 border-slate-600 bg-transparent transition-all duration-150"></span>
+                <span class="pin-dot w-4 h-4 rounded-full border-2 border-slate-600 bg-transparent transition-all duration-150"></span>
+                <span class="pin-dot w-4 h-4 rounded-full border-2 border-slate-600 bg-transparent transition-all duration-150"></span>
+            </div>
+
+            <!-- Mensaje de error -->
+            <p id="pin-error-msg" class="h-5 text-xs font-bold text-rose-400 mb-2 opacity-0 transition-opacity">PIN incorrecto</p>
+
+            <!-- Teclado numérico táctil grande -->
+            <div class="grid grid-cols-3 gap-3 w-full">
+                <button type="button" onclick="enterPinDigit('1')" class="h-16 rounded-2xl bg-slate-900 hover:bg-slate-800 active:bg-teal-600 border border-slate-800 text-2xl font-bold text-white transition flex items-center justify-center shadow-sm">1</button>
+                <button type="button" onclick="enterPinDigit('2')" class="h-16 rounded-2xl bg-slate-900 hover:bg-slate-800 active:bg-teal-600 border border-slate-800 text-2xl font-bold text-white transition flex items-center justify-center shadow-sm">2</button>
+                <button type="button" onclick="enterPinDigit('3')" class="h-16 rounded-2xl bg-slate-900 hover:bg-slate-800 active:bg-teal-600 border border-slate-800 text-2xl font-bold text-white transition flex items-center justify-center shadow-sm">3</button>
+                <button type="button" onclick="enterPinDigit('4')" class="h-16 rounded-2xl bg-slate-900 hover:bg-slate-800 active:bg-teal-600 border border-slate-800 text-2xl font-bold text-white transition flex items-center justify-center shadow-sm">4</button>
+                <button type="button" onclick="enterPinDigit('5')" class="h-16 rounded-2xl bg-slate-900 hover:bg-slate-800 active:bg-teal-600 border border-slate-800 text-2xl font-bold text-white transition flex items-center justify-center shadow-sm">5</button>
+                <button type="button" onclick="enterPinDigit('6')" class="h-16 rounded-2xl bg-slate-900 hover:bg-slate-800 active:bg-teal-600 border border-slate-800 text-2xl font-bold text-white transition flex items-center justify-center shadow-sm">6</button>
+                <button type="button" onclick="enterPinDigit('7')" class="h-16 rounded-2xl bg-slate-900 hover:bg-slate-800 active:bg-teal-600 border border-slate-800 text-2xl font-bold text-white transition flex items-center justify-center shadow-sm">7</button>
+                <button type="button" onclick="enterPinDigit('8')" class="h-16 rounded-2xl bg-slate-900 hover:bg-slate-800 active:bg-teal-600 border border-slate-800 text-2xl font-bold text-white transition flex items-center justify-center shadow-sm">8</button>
+                <button type="button" onclick="enterPinDigit('9')" class="h-16 rounded-2xl bg-slate-900 hover:bg-slate-800 active:bg-teal-600 border border-slate-800 text-2xl font-bold text-white transition flex items-center justify-center shadow-sm">9</button>
+                <button type="button" onclick="clearPinInput()" class="h-16 rounded-2xl bg-slate-900/60 hover:bg-slate-800 active:bg-slate-700 border border-slate-800/80 text-xs font-bold text-slate-400 uppercase tracking-wider transition flex items-center justify-center">Limpiar</button>
+                <button type="button" onclick="enterPinDigit('0')" class="h-16 rounded-2xl bg-slate-900 hover:bg-slate-800 active:bg-teal-600 border border-slate-800 text-2xl font-bold text-white transition flex items-center justify-center shadow-sm">0</button>
+                <button type="button" onclick="backspacePinDigit()" class="h-16 rounded-2xl bg-slate-900/60 hover:bg-slate-800 active:bg-slate-700 border border-slate-800/80 text-xs font-bold text-slate-300 uppercase tracking-wider transition flex items-center justify-center">Borrar</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- =================================================================== -->
+    <!-- NOTIFICACIÓN TOAST FLOTANTE                                         -->
+    <!-- =================================================================== -->
+    <div id="toast" class="no-print fixed bottom-5 left-1/2 -translate-x-1/2 z-50 pointer-events-none opacity-0 translate-y-4 transition-all duration-300">
+        <div class="bg-slate-900 text-white px-4 py-3 rounded-2xl shadow-2xl text-sm font-medium flex items-center gap-2 border border-teal-500/40">
+            <span id="toast-icon" class="text-teal-400 font-bold">✓</span>
+            <span id="toast-text">Listo</span>
+        </div>
+    </div>
+
+    <!-- =================================================================== -->
+    <!-- MODAL DE CONFIRMACIÓN PERSONALIZADO (SIN ALERT/CONFIRM)             -->
+    <!-- =================================================================== -->
+    <div id="confirm-modal" class="no-print fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-xs hidden items-center justify-center p-4">
+        <div class="bg-slate-900 border border-slate-700 rounded-3xl p-6 max-w-sm w-full shadow-2xl text-white space-y-4">
+            <h3 id="confirm-modal-title" class="text-base font-extrabold text-white">Confirmar acción</h3>
+            <p id="confirm-modal-msg" class="text-xs text-slate-300 leading-relaxed">¿Estás seguro?</p>
+            <div class="flex items-center justify-end gap-2.5 pt-2">
+                <button type="button" onclick="closeConfirmModal()" class="px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold border border-slate-700 transition">Cancelar</button>
+                <button type="button" id="confirm-modal-ok" class="px-4 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold shadow-md transition">Eliminar</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- =================================================================== -->
+    <!-- OVERLAY DE CARGA AL GENERAR PDF                                     -->
+    <!-- =================================================================== -->
+    <div id="pdf-loading-overlay" class="no-print fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-xs hidden items-center justify-center p-4">
+        <div class="bg-slate-900 border border-slate-700 rounded-3xl p-6 max-w-xs w-full text-center shadow-2xl">
+            <div class="w-12 h-12 rounded-full border-4 border-slate-700 border-t-teal-400 animate-spin mx-auto mb-3"></div>
+            <p class="font-bold text-white text-base">Generando PDF...</p>
+            <p class="text-xs text-slate-400 mt-1">Preparando nota de recepción en alta resolución</p>
+        </div>
+    </div>
+
+    <!-- =================================================================== -->
+    <!-- CONTENEDOR PRINCIPAL DE LA APLICACIÓN                               -->
+    <!-- =================================================================== -->
+    <div id="main-app" class="flex-1 flex flex-col">
+
+        <!-- BARRA SUPERIOR Y NAVEGACIÓN DE PESTAÑAS (NO SE IMPRIME) -->
+        <header class="no-print bg-slate-950/95 backdrop-blur-md text-white sticky top-0 z-30 border-b border-slate-800 shadow-lg">
+            <div class="max-w-3xl mx-auto px-4 py-3 flex items-center justify-between gap-2">
+                <div class="flex items-center gap-3 min-w-0">
+                    <!-- Logo oficial CoreFix Tulum -->
+                    <div class="w-11 h-11 flex-shrink-0 rounded-xl bg-white p-1 flex items-center justify-center shadow-sm overflow-hidden" data-logo-slot="header">
+                        <img src="Gemini_Generated_Image_i80fk9i80fk9i80f.jpeg" alt="CoreFix Tulum" class="w-full h-full object-contain" onerror="renderFallbackLogo(this.parentElement, 'header')">
+                    </div>
+                    <div class="min-w-0">
+                        <div class="flex items-center gap-1.5 flex-wrap">
+                            <span class="font-extrabold tracking-wider text-sm sm:text-base text-white">COREFIX TULUM</span>
+                            <span class="font-bold tracking-widest text-[10px] text-cyan-300 bg-teal-950/90 px-2 py-0.5 rounded-md border border-teal-700/70">SISTEMA</span>
+                        </div>
+                        <p class="text-[11px] text-slate-400 truncate">Tulum, Q. Roo · WhatsApp: 951 903 6909</p>
+                    </div>
+                </div>
+
+                <div class="flex items-center gap-1.5 flex-shrink-0">
+                    <!-- Botón discreto para cargar logotipo desde galería del iPhone -->
+                    <label title="Cargar logotipo desde galería" class="cursor-pointer text-xs font-semibold text-slate-300 hover:text-white bg-slate-900 hover:bg-slate-800 px-2.5 py-2 rounded-xl border border-slate-700 transition flex items-center gap-1">
+                        <svg class="w-4 h-4 text-teal-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z"/>
+                        </svg>
+                        <span>Logo</span>
+                        <input type="file" id="custom-logo-input" accept="image/*" class="hidden" onchange="handleLogoUpload(event)">
+                    </label>
+                    <!-- Botón Bloquear -->
+                    <button type="button" onclick="lockApp()" title="Bloquear pantalla" class="text-xs font-semibold text-slate-300 hover:text-white bg-slate-900 hover:bg-slate-800 px-2.5 py-2 rounded-xl border border-slate-700 transition flex items-center gap-1">
+                        <span>🔒</span>
+                        <span class="hidden sm:inline">Bloquear</span>
+                    </button>
+                </div>
+            </div>
+
+            <!-- DOS PESTAÑAS PRINCIPALES -->
+            <div class="max-w-3xl mx-auto px-4 pb-3">
+                <div class="grid grid-cols-2 gap-2 bg-slate-900 p-1.5 rounded-2xl border border-slate-800">
+                    <button type="button" id="tab-btn-new" onclick="switchMainTab('new')" class="py-2.5 px-3 rounded-xl text-xs sm:text-sm font-extrabold transition flex items-center justify-center gap-2 bg-teal-600 text-white shadow-md">
+                        <span>+ Nueva Orden</span>
+                    </button>
+                    <button type="button" id="tab-btn-history" onclick="switchMainTab('history')" class="py-2.5 px-3 rounded-xl text-xs sm:text-sm font-extrabold transition flex items-center justify-center gap-2 text-slate-300 hover:text-white">
+                        <span>Órdenes Guardadas</span>
+                        <span id="orders-count-badge" class="bg-slate-800 text-cyan-300 border border-slate-700 text-[11px] font-extrabold px-2 py-0.5 rounded-full">0</span>
+                    </button>
+                </div>
+            </div>
+        </header>
+
+        <!-- =================================================================== -->
+        <!-- PESTAÑA 1: ASISTENTE PASO A PASO (+ NUEVA ORDEN)                    -->
+        <!-- =================================================================== -->
+        <div id="tab-nueva-orden" class="flex-1 flex flex-col">
+
+            <!-- BARRA DE PROGRESO INTERACTIVA DE 5 PASOS -->
+            <div class="no-print bg-slate-900/90 border-b border-slate-800">
+                <div class="max-w-3xl mx-auto px-3 py-2.5">
+                    <div class="grid grid-cols-5 gap-1.5">
+                        <button type="button" onclick="goToStep(1)" id="nav-step-1" class="step-nav flex flex-col items-center p-1.5 rounded-xl transition text-center">
+                            <span class="step-badge w-6 h-6 rounded-full text-xs font-bold flex items-center justify-center mb-1">1</span>
+                            <span class="text-[10px] sm:text-xs font-semibold leading-tight">Cliente</span>
+                        </button>
+                        <button type="button" onclick="goToStep(2)" id="nav-step-2" class="step-nav flex flex-col items-center p-1.5 rounded-xl transition text-center">
+                            <span class="step-badge w-6 h-6 rounded-full text-xs font-bold flex items-center justify-center mb-1">2</span>
+                            <span class="text-[10px] sm:text-xs font-semibold leading-tight">Equipo</span>
+                        </button>
+                        <button type="button" onclick="goToStep(3)" id="nav-step-3" class="step-nav flex flex-col items-center p-1.5 rounded-xl transition text-center">
+                            <span class="step-badge w-6 h-6 rounded-full text-xs font-bold flex items-center justify-center mb-1">3</span>
+                            <span class="text-[10px] sm:text-xs font-semibold leading-tight">Inspección</span>
+                        </button>
+                        <button type="button" onclick="goToStep(4)" id="nav-step-4" class="step-nav flex flex-col items-center p-1.5 rounded-xl transition text-center">
+                            <span class="step-badge w-6 h-6 rounded-full text-xs font-bold flex items-center justify-center mb-1">4</span>
+                            <span class="text-[10px] sm:text-xs font-semibold leading-tight">Cotización</span>
+                        </button>
+                        <button type="button" onclick="goToStep(5)" id="nav-step-5" class="step-nav flex flex-col items-center p-1.5 rounded-xl transition text-center">
+                            <span class="step-badge w-6 h-6 rounded-full text-xs font-bold flex items-center justify-center mb-1">5</span>
+                            <span class="text-[10px] sm:text-xs font-semibold leading-tight">Recibo</span>
+                        </button>
+                    </div>
+                </div>
+            </div>
+
+            <main class="flex-1 max-w-3xl w-full mx-auto px-4 py-5 pb-14">
+
+                <!-- =========================================================== -->
+                <!-- PASO 1: CLIENTE Y FOLIO                                     -->
+                <!-- =========================================================== -->
+                <section id="step-1-panel" class="no-print space-y-4">
+                    <div class="bg-slate-800/80 rounded-2xl p-5 shadow-lg border border-slate-700/80">
+                        <div class="flex items-center justify-between mb-4 pb-3 border-b border-slate-700">
+                            <div>
+                                <span class="text-xs font-bold uppercase tracking-wider text-cyan-400">Paso 1 de 5</span>
+                                <h2 class="text-lg font-extrabold text-white">Cliente y Folio de Recepción</h2>
+                            </div>
+                            <div class="flex items-center gap-2">
+                                <span id="editing-mode-pill" class="hidden text-[11px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/40 px-2.5 py-1 rounded-xl">Editando</span>
+                                <span class="text-xs font-extrabold bg-teal-950 text-cyan-300 border border-teal-700 px-2.5 py-1 rounded-xl" id="badge-folio-top">CF-001</span>
+                            </div>
+                        </div>
+
+                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                            <div>
+                                <label for="input-folio" class="block text-xs font-bold text-slate-300 uppercase tracking-wide mb-1.5">Folio de Orden</label>
+                                <input type="text" id="input-folio" oninput="updateLive()" class="w-full rounded-xl border border-slate-600 bg-slate-900 px-3.5 py-3 text-sm font-extrabold text-cyan-300 focus:border-teal-500 focus:outline-none">
+                            </div>
+                            <div>
+                                <label for="input-fecha-hora" class="block text-xs font-bold text-slate-300 uppercase tracking-wide mb-1.5">Fecha y Hora de Recepción</label>
+                                <input type="datetime-local" id="input-fecha-hora" oninput="updateLive()" class="w-full rounded-xl border border-slate-600 bg-slate-900 px-3.5 py-3 text-sm font-medium text-white focus:border-teal-500 focus:outline-none">
+                            </div>
+                            <div class="sm:col-span-2">
+                                <label for="input-cliente" class="block text-xs font-bold text-slate-300 uppercase tracking-wide mb-1.5">Nombre Completo del Cliente *</label>
+                                <input type="text" id="input-cliente" placeholder="Ej. Carlos Mendoza" oninput="updateLive()" class="w-full rounded-xl border border-slate-600 bg-slate-900 px-3.5 py-3 text-base text-white placeholder-slate-500 focus:border-teal-500 focus:outline-none">
+                            </div>
+                            <div class="sm:col-span-2">
+                                <label for="input-telefono" class="block text-xs font-bold text-slate-300 uppercase tracking-wide mb-1.5">Teléfono / WhatsApp del Cliente (10 dígitos) *</label>
+                                <input type="tel" id="input-telefono" maxlength="15" placeholder="Ej. 9841234567" oninput="updateLive()" class="w-full rounded-xl border border-slate-600 bg-slate-900 px-3.5 py-3 text-base text-white placeholder-slate-500 focus:border-teal-500 focus:outline-none">
+                            </div>
+                            <div class="sm:col-span-2">
+                                <label for="input-nota-rapida" class="block text-xs font-bold text-slate-300 uppercase tracking-wide mb-1.5">Nota Rápida Opcional</label>
+                                <input type="text" id="input-nota-rapida" placeholder="Ej. Recomendado por taller centro / Pasa por su equipo a las 6 pm" oninput="updateLive()" class="w-full rounded-xl border border-slate-600 bg-slate-900 px-3.5 py-3 text-sm text-white placeholder-slate-500 focus:border-teal-500 focus:outline-none">
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="flex items-center justify-between gap-3">
+                        <button type="button" onclick="resetOrder(true)" class="bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold text-xs px-4 py-3.5 rounded-2xl border border-slate-700 transition">
+                            Limpiar Campos
+                        </button>
+                        <button type="button" onclick="goToStep(2)" class="flex-1 sm:flex-initial bg-teal-600 hover:bg-teal-500 text-white font-bold text-sm px-6 py-3.5 rounded-2xl shadow-lg transition flex items-center justify-center gap-2">
+                            <span>Siguiente: Datos del Equipo</span>
+                            <span>→</span>
+                        </button>
+                    </div>
+                </section>
+
+                <!-- =========================================================== -->
+                <!-- PASO 2: DATOS DEL EQUIPO                                    -->
+                <!-- =========================================================== -->
+                <section id="step-2-panel" class="no-print hidden space-y-4">
+                    <div class="bg-slate-800/80 rounded-2xl p-5 shadow-lg border border-slate-700/80 space-y-4">
+                        <div class="pb-3 border-b border-slate-700">
+                            <span class="text-xs font-bold uppercase tracking-wider text-cyan-400">Paso 2 de 5</span>
+                            <h2 class="text-lg font-extrabold text-white">Datos del Dispositivo</h2>
+                        </div>
+
+                        <!-- Botones rápidos de marca -->
+                        <div>
+                            <label class="block text-xs font-bold text-slate-300 uppercase tracking-wide mb-2">Marca del Equipo</label>
+                            <div class="grid grid-cols-3 sm:grid-cols-6 gap-2" id="brand-buttons">
+                                <button type="button" onclick="selectBrand('Samsung')" class="brand-btn py-2.5 px-2 rounded-xl border border-slate-600 bg-slate-900 text-xs font-bold text-slate-200 hover:border-teal-500 transition">Samsung</button>
+                                <button type="button" onclick="selectBrand('iPhone')" class="brand-btn py-2.5 px-2 rounded-xl border border-slate-600 bg-slate-900 text-xs font-bold text-slate-200 hover:border-teal-500 transition">iPhone</button>
+                                <button type="button" onclick="selectBrand('Motorola')" class="brand-btn py-2.5 px-2 rounded-xl border border-slate-600 bg-slate-900 text-xs font-bold text-slate-200 hover:border-teal-500 transition">Motorola</button>
+                                <button type="button" onclick="selectBrand('Xiaomi')" class="brand-btn py-2.5 px-2 rounded-xl border border-slate-600 bg-slate-900 text-xs font-bold text-slate-200 hover:border-teal-500 transition">Xiaomi</button>
+                                <button type="button" onclick="selectBrand('Huawei')" class="brand-btn py-2.5 px-2 rounded-xl border border-slate-600 bg-slate-900 text-xs font-bold text-slate-200 hover:border-teal-500 transition">Huawei</button>
+                                <button type="button" onclick="selectBrand('Otro')" class="brand-btn py-2.5 px-2 rounded-xl border border-slate-600 bg-slate-900 text-xs font-bold text-slate-200 hover:border-teal-500 transition">Otro</button>
+                            </div>
+                            <input type="text" id="input-marca" placeholder="Marca seleccionada o escribe otra..." oninput="updateLive()" class="mt-2.5 w-full rounded-xl border border-slate-600 bg-slate-900 px-3.5 py-2.5 text-sm text-white placeholder-slate-500 focus:border-teal-500 focus:outline-none">
+                        </div>
+
+                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                            <div>
+                                <label for="input-modelo" class="block text-xs font-bold text-slate-300 uppercase tracking-wide mb-1.5">Modelo Exacto *</label>
+                                <input type="text" id="input-modelo" placeholder="Ej. Galaxy A56 5G" oninput="updateLive()" class="w-full rounded-xl border border-slate-600 bg-slate-900 px-3.5 py-3 text-sm text-white placeholder-slate-500 focus:border-teal-500 focus:outline-none">
+                            </div>
+                            <div>
+                                <label for="input-color" class="block text-xs font-bold text-slate-300 uppercase tracking-wide mb-1.5">Color / Capacidad</label>
+                                <input type="text" id="input-color" placeholder="Ej. Negro / 128 GB" oninput="updateLive()" class="w-full rounded-xl border border-slate-600 bg-slate-900 px-3.5 py-3 text-sm text-white placeholder-slate-500 focus:border-teal-500 focus:outline-none">
+                            </div>
+                            <div class="sm:col-span-2">
+                                <div class="flex items-center justify-between mb-1.5 gap-2">
+                                    <label for="input-imei" class="block text-xs font-bold text-slate-300 uppercase tracking-wide">IMEI o Número de Serie</label>
+                                    <div class="flex items-center gap-2">
+                                        <span id="imei-counter" class="text-[11px] font-bold text-slate-300 bg-slate-700 px-2 py-0.5 rounded-md">0 / 15 dígitos</span>
+                                        <button type="button" onclick="setImeiNoVisible()" class="text-[11px] font-bold text-cyan-300 hover:text-white bg-teal-950 border border-teal-700 px-2 py-0.5 rounded-md transition">Sin acceso / No visible</button>
+                                    </div>
+                                </div>
+                                <input type="text" id="input-imei" maxlength="25" placeholder="Marca *#06# en el equipo para ver los 15 dígitos" oninput="handleImeiInput()" class="w-full rounded-xl border border-slate-600 bg-slate-900 px-3.5 py-3 text-sm font-mono text-white placeholder-slate-500 focus:border-teal-500 focus:outline-none">
+                            </div>
+                            <div class="sm:col-span-2">
+                                <label class="block text-xs font-bold text-slate-300 uppercase tracking-wide mb-2">Estado de Cuenta / Bloqueo</label>
+                                <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 mb-2" id="lock-state-buttons">
+                                    <button type="button" onclick="selectLockState('Bloqueo KG / Financiero')" class="lock-btn py-2 px-2 rounded-xl border border-slate-600 bg-slate-900 text-[11px] font-bold text-slate-200 hover:border-teal-500 transition">Bloqueo KG / Financiero</button>
+                                    <button type="button" onclick="selectLockState('Cuenta Google FRP')" class="lock-btn py-2 px-2 rounded-xl border border-slate-600 bg-slate-900 text-[11px] font-bold text-slate-200 hover:border-teal-500 transition">Cuenta Google FRP</button>
+                                    <button type="button" onclick="selectLockState('Liberación de red')" class="lock-btn py-2 px-2 rounded-xl border border-slate-600 bg-slate-900 text-[11px] font-bold text-slate-200 hover:border-teal-500 transition">Liberación de red</button>
+                                    <button type="button" onclick="selectLockState('Otro')" class="lock-btn py-2 px-2 rounded-xl border border-slate-600 bg-slate-900 text-[11px] font-bold text-slate-200 hover:border-teal-500 transition">Otro</button>
+                                </div>
+                                <input type="text" id="input-estado-inicial" placeholder="Detalle del bloqueo o acceso inicial..." oninput="updateLive()" class="w-full rounded-xl border border-slate-600 bg-slate-900 px-3.5 py-3 text-sm text-white placeholder-slate-500 focus:border-teal-500 focus:outline-none">
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="flex items-center justify-between gap-3">
+                        <button type="button" onclick="goToStep(1)" class="bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-sm px-5 py-3.5 rounded-2xl border border-slate-700 transition">
+                            ← Anterior
+                        </button>
+                        <button type="button" onclick="goToStep(3)" class="flex-1 sm:flex-initial bg-teal-600 hover:bg-teal-500 text-white font-bold text-sm px-6 py-3.5 rounded-2xl shadow-lg transition">
+                            Siguiente: Inspección Física →
+                        </button>
+                    </div>
+                </section>
+
+                <!-- =========================================================== -->
+                <!-- PASO 3: INSPECCIÓN FÍSICA PREVIA                            -->
+                <!-- =========================================================== -->
+                <section id="step-3-panel" class="no-print hidden space-y-4">
+                    <div class="bg-slate-800/80 rounded-2xl p-5 shadow-lg border border-slate-700/80 space-y-4">
+                        <div class="pb-3 border-b border-slate-700">
+                            <span class="text-xs font-bold uppercase tracking-wider text-cyan-400">Paso 3 de 5</span>
+                            <h2 class="text-lg font-extrabold text-white">Inspección Física Previa</h2>
+                            <p class="text-xs text-slate-400 mt-0.5">Documenta el estado visual en el que se recibe el dispositivo</p>
+                        </div>
+
+                        <!-- Pantalla -->
+                        <div>
+                            <label class="block text-xs font-bold text-slate-300 uppercase tracking-wide mb-2">1. Pantalla</label>
+                            <div class="grid grid-cols-2 sm:grid-cols-4 gap-2" data-group="pantalla">
+                                <button type="button" onclick="selectInspection('pantalla', 'Sana', this)" class="insp-btn py-2.5 px-2 rounded-xl border text-xs font-bold transition">Sana</button>
+                                <button type="button" onclick="selectInspection('pantalla', 'Estrellada', this)" class="insp-btn py-2.5 px-2 rounded-xl border text-xs font-bold transition">Estrellada</button>
+                                <button type="button" onclick="selectInspection('pantalla', 'Rayada', this)" class="insp-btn py-2.5 px-2 rounded-xl border text-xs font-bold transition">Rayada</button>
+                                <button type="button" onclick="selectInspection('pantalla', 'No da imagen', this)" class="insp-btn py-2.5 px-2 rounded-xl border text-xs font-bold transition">No da imagen</button>
+                            </div>
+                        </div>
+
+                        <!-- Chasis y tapa trasera -->
+                        <div>
+                            <label class="block text-xs font-bold text-slate-300 uppercase tracking-wide mb-2">2. Chasis y Tapa Trasera</label>
+                            <div class="grid grid-cols-3 gap-2" data-group="chasis">
+                                <button type="button" onclick="selectInspection('chasis', 'Buen estado', this)" class="insp-btn py-2.5 px-2 rounded-xl border text-xs font-bold transition">Buen estado</button>
+                                <button type="button" onclick="selectInspection('chasis', 'Golpes o rayones', this)" class="insp-btn py-2.5 px-2 rounded-xl border text-xs font-bold transition">Golpes o rayones</button>
+                                <button type="button" onclick="selectInspection('chasis', 'Estrellada', this)" class="insp-btn py-2.5 px-2 rounded-xl border text-xs font-bold transition">Estrellada</button>
+                            </div>
+                        </div>
+
+                        <!-- Bandeja SIM y chip -->
+                        <div>
+                            <label class="block text-xs font-bold text-slate-300 uppercase tracking-wide mb-2">3. Bandeja SIM y Chip</label>
+                            <div class="grid grid-cols-3 gap-2" data-group="sim">
+                                <button type="button" onclick="selectInspection('sim', 'Con chip', this)" class="insp-btn py-2.5 px-2 rounded-xl border text-xs font-bold transition">Con chip</button>
+                                <button type="button" onclick="selectInspection('sim', 'Sin chip', this)" class="insp-btn py-2.5 px-2 rounded-xl border text-xs font-bold transition">Sin chip</button>
+                                <button type="button" onclick="selectInspection('sim', 'Sin bandeja', this)" class="insp-btn py-2.5 px-2 rounded-xl border text-xs font-bold transition">Sin bandeja</button>
+                            </div>
+                        </div>
+
+                        <!-- Puerto de carga y botones -->
+                        <div>
+                            <label class="block text-xs font-bold text-slate-300 uppercase tracking-wide mb-2">4. Puerto de Carga y Botones</label>
+                            <div class="grid grid-cols-3 gap-2" data-group="carga">
+                                <button type="button" onclick="selectInspection('carga', 'Funcionando', this)" class="insp-btn py-2.5 px-2 rounded-xl border text-xs font-bold transition">Funcionando</button>
+                                <button type="button" onclick="selectInspection('carga', 'Con falso', this)" class="insp-btn py-2.5 px-2 rounded-xl border text-xs font-bold transition">Con falso</button>
+                                <button type="button" onclick="selectInspection('carga', 'Dañado', this)" class="insp-btn py-2.5 px-2 rounded-xl border text-xs font-bold transition">Dañado</button>
+                            </div>
+                        </div>
+
+                        <!-- Enciende al recibir -->
+                        <div>
+                            <label class="block text-xs font-bold text-slate-300 uppercase tracking-wide mb-2">5. Enciende al Recibir</label>
+                            <div class="grid grid-cols-3 gap-2" data-group="enciende">
+                                <button type="button" onclick="selectInspection('enciende', 'Sí', this)" class="insp-btn py-2.5 px-2 rounded-xl border text-xs font-bold transition">Sí</button>
+                                <button type="button" onclick="selectInspection('enciende', 'No', this)" class="insp-btn py-2.5 px-2 rounded-xl border text-xs font-bold transition">No</button>
+                                <button type="button" onclick="selectInspection('enciende', 'Sin batería', this)" class="insp-btn py-2.5 px-2 rounded-xl border text-xs font-bold transition">Sin batería</button>
+                            </div>
+                        </div>
+
+                        <!-- Observaciones físicas adicionales -->
+                        <div>
+                            <label for="input-notas-fisicas" class="block text-xs font-bold text-slate-300 uppercase tracking-wide mb-1.5">Observaciones Físicas Adicionales</label>
+                            <input type="text" id="input-notas-fisicas" placeholder="Ej. Trae funda negra, ligero desgaste en esquinas..." oninput="updateLive()" class="w-full rounded-xl border border-slate-600 bg-slate-900 px-3.5 py-3 text-sm text-white placeholder-slate-500 focus:border-teal-500 focus:outline-none">
+                        </div>
+                    </div>
+
+                    <div class="flex items-center justify-between gap-3">
+                        <button type="button" onclick="goToStep(2)" class="bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-sm px-5 py-3.5 rounded-2xl border border-slate-700 transition">
+                            ← Anterior
+                        </button>
+                        <button type="button" onclick="goToStep(4)" class="flex-1 sm:flex-initial bg-teal-600 hover:bg-teal-500 text-white font-bold text-sm px-6 py-3.5 rounded-2xl shadow-lg transition">
+                            Siguiente: Cotización →
+                        </button>
+                    </div>
+                </section>
+
+                <!-- =========================================================== -->
+                <!-- PASO 4: SERVICIO Y COTIZACIÓN                               -->
+                <!-- =========================================================== -->
+                <section id="step-4-panel" class="no-print hidden space-y-4">
+                    <div class="bg-slate-800/80 rounded-2xl p-5 shadow-lg border border-slate-700/80 space-y-4">
+                        <div class="pb-3 border-b border-slate-700">
+                            <span class="text-xs font-bold uppercase tracking-wider text-cyan-400">Paso 4 de 5</span>
+                            <h2 class="text-lg font-extrabold text-white">Servicio y Cotización</h2>
+                        </div>
+
+                        <!-- Botones rápidos de servicio (SIN palabra prohibida) -->
+                        <div>
+                            <label class="block text-xs font-bold text-slate-300 uppercase tracking-wide mb-2">Servicio Contratado</label>
+                            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2" id="service-buttons">
+                                <button type="button" onclick="selectService('Desbloqueo KG')" class="srv-btn py-2.5 px-3 rounded-xl border border-slate-600 bg-slate-900 text-xs font-bold text-left text-slate-200 hover:border-teal-500 transition">Desbloqueo KG</button>
+                                <button type="button" onclick="selectService('Remoción Cuenta Google FRP')" class="srv-btn py-2.5 px-3 rounded-xl border border-slate-600 bg-slate-900 text-xs font-bold text-left text-slate-200 hover:border-teal-500 transition">Remoción Cuenta Google FRP</button>
+                                <button type="button" onclick="selectService('Liberación de Red')" class="srv-btn py-2.5 px-3 rounded-xl border border-slate-600 bg-slate-900 text-xs font-bold text-left text-slate-200 hover:border-teal-500 transition">Liberación de Red</button>
+                                <button type="button" onclick="selectService('Diagnóstico / Otro')" class="srv-btn py-2.5 px-3 rounded-xl border border-slate-600 bg-slate-900 text-xs font-bold text-left text-slate-200 hover:border-teal-500 transition">Diagnóstico / Otro</button>
+                            </div>
+                        </div>
+
+                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                            <div>
+                                <label for="input-servicio" class="block text-xs font-bold text-slate-300 uppercase tracking-wide mb-1.5">Detalle del Servicio *</label>
+                                <input type="text" id="input-servicio" placeholder="Ej. Desbloqueo KG permanente" oninput="updateLive()" class="w-full rounded-xl border border-slate-600 bg-slate-900 px-3.5 py-3 text-sm text-white placeholder-slate-500 focus:border-teal-500 focus:outline-none">
+                            </div>
+                            <div>
+                                <label for="input-tiempo" class="block text-xs font-bold text-slate-300 uppercase tracking-wide mb-1.5">Tiempo Estimado de Entrega</label>
+                                <div class="flex gap-1.5 mb-1.5">
+                                    <button type="button" onclick="setDeliveryTime('Mismo día')" class="text-[11px] font-bold bg-slate-900 hover:bg-slate-700 text-cyan-300 border border-slate-600 px-2.5 py-1 rounded-lg transition">Mismo día</button>
+                                    <button type="button" onclick="setDeliveryTime('1 - 2 horas')" class="text-[11px] font-bold bg-slate-900 hover:bg-slate-700 text-cyan-300 border border-slate-600 px-2.5 py-1 rounded-lg transition">1 - 2 hrs</button>
+                                    <button type="button" onclick="setDeliveryTime('24 horas')" class="text-[11px] font-bold bg-slate-900 hover:bg-slate-700 text-cyan-300 border border-slate-600 px-2.5 py-1 rounded-lg transition">24 hrs</button>
+                                </div>
+                                <input type="text" id="input-tiempo" value="Mismo día" placeholder="Ej. 1 - 2 horas" oninput="updateLive()" class="w-full rounded-xl border border-slate-600 bg-slate-900 px-3.5 py-2.5 text-sm text-white placeholder-slate-500 focus:border-teal-500 focus:outline-none">
+                            </div>
+                        </div>
+
+                        <!-- Montos económicos -->
+                        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
+                            <div>
+                                <label for="input-total" class="block text-xs font-bold text-slate-300 uppercase tracking-wide mb-1.5">Costo Total ($ MXN)</label>
+                                <input type="number" id="input-total" min="0" step="10" placeholder="0" oninput="calculateBalance()" class="w-full rounded-xl border border-slate-600 bg-slate-900 px-3.5 py-3 text-base font-bold text-white focus:border-teal-500 focus:outline-none">
+                            </div>
+                            <div>
+                                <label for="input-anticipo" class="block text-xs font-bold text-slate-300 uppercase tracking-wide mb-1.5">Anticipo ($ MXN)</label>
+                                <input type="number" id="input-anticipo" min="0" step="10" placeholder="0" oninput="calculateBalance()" class="w-full rounded-xl border border-slate-600 bg-slate-900 px-3.5 py-3 text-base font-bold text-white focus:border-teal-500 focus:outline-none">
+                            </div>
+                            <div>
+                                <label class="block text-xs font-bold text-cyan-300 uppercase tracking-wide mb-1.5">Saldo Contra Entrega</label>
+                                <div id="display-saldo-form" class="w-full rounded-xl border-2 border-teal-500 bg-teal-950/80 px-3.5 py-3 text-base font-extrabold text-cyan-300">
+                                    $0.00 MXN
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- Casilla de aceptación de términos -->
+                        <label class="flex items-start gap-3 p-3.5 rounded-xl bg-slate-900/90 border border-slate-700 cursor-pointer">
+                            <input type="checkbox" id="check-terminos" checked onchange="updateLive()" class="mt-0.5 w-5 h-5 rounded accent-teal-500 cursor-pointer flex-shrink-0">
+                            <span class="text-xs text-slate-300 leading-relaxed">
+                                <strong class="text-white">Aceptación de condiciones:</strong> El cliente confirma que el equipo quedará limpio de fábrica sin respaldo de información previa y acepta las condiciones de garantía de <strong class="text-cyan-300">CoreFix Tulum</strong>.
+                            </span>
+                        </label>
+                    </div>
+
+                    <div class="flex items-center justify-between gap-3">
+                        <button type="button" onclick="goToStep(3)" class="bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-sm px-5 py-3.5 rounded-2xl border border-slate-700 transition">
+                            ← Anterior
+                        </button>
+                        <button type="button" onclick="goToStep(5)" class="flex-1 sm:flex-initial bg-teal-600 hover:bg-teal-500 text-white font-bold text-sm px-6 py-3.5 rounded-2xl shadow-lg transition">
+                            Siguiente: Vista Previa y Firma →
+                        </button>
+                    </div>
+                </section>
+
+                <!-- =========================================================== -->
+                <!-- PASO 5: VISTA PREVIA, FIRMA TÁCTIL Y GUARDAR / PDF          -->
+                <!-- =========================================================== -->
+                <section id="step-5-panel" class="hidden space-y-5">
+
+                    <!-- Panel de firma táctil (no se imprime) -->
+                    <div class="no-print bg-slate-800/80 rounded-2xl p-5 shadow-lg border border-slate-700/80">
+                        <div class="flex items-center justify-between mb-2">
+                            <div>
+                                <span class="text-xs font-bold uppercase tracking-wider text-cyan-400">Paso 5 de 5</span>
+                                <h2 class="text-lg font-extrabold text-white">Firma Táctil del Cliente</h2>
+                            </div>
+                            <button type="button" onclick="clearSignature()" class="text-xs font-bold text-rose-300 hover:text-white bg-rose-950 hover:bg-rose-800 px-3 py-1.5 rounded-xl border border-rose-700/70 transition">
+                                Limpiar firma
+                            </button>
+                        </div>
+                        <p class="text-xs text-slate-400 mb-2.5">Pide al cliente que firme con el dedo dentro del recuadro blanco:</p>
+                        <div class="border-2 border-dashed border-slate-500 rounded-2xl bg-white overflow-hidden">
+                            <canvas id="signature-pad" class="w-full h-36 block"></canvas>
+                        </div>
+                    </div>
+
+                    <!-- BOTONES PRINCIPALES DE ACCIÓN (NO SE IMPRIMEN) -->
+                    <div class="no-print bg-slate-800/80 rounded-2xl p-4 shadow-lg border border-slate-700/80 space-y-3">
+                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                            <!-- 1) Guardar Orden en Historial -->
+                            <button type="button" onclick="saveOrderToHistory(true)" class="w-full bg-slate-900 hover:bg-slate-950 text-cyan-300 border-2 border-teal-500 font-extrabold text-sm py-3.5 px-4 rounded-2xl shadow-md transition flex items-center justify-center gap-2">
+                                <svg class="w-5 h-5 text-teal-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M8 7H5a2 2 0 00-2 2v9a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-3m-1 4l-3 3m0 0l-3-3m3 3V4"/>
+                                </svg>
+                                <span>Guardar Orden en Historial</span>
+                            </button>
+
+                            <!-- 2) Guardar / Compartir PDF -->
+                            <button type="button" onclick="generateAndSharePDF()" class="w-full bg-teal-600 hover:bg-teal-500 active:bg-teal-700 text-white font-extrabold text-sm py-3.5 px-4 rounded-2xl shadow-lg transition flex items-center justify-center gap-2">
+                                <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/>
+                                </svg>
+                                <span>Guardar / Compartir PDF</span>
+                            </button>
+                        </div>
+
+                        <!-- Enlace de respaldo directo generado dinámicamente -->
+                        <div id="pdf-fallback-box" class="hidden p-3 rounded-xl bg-teal-950/90 border border-teal-600 flex items-center justify-between gap-2">
+                            <span class="text-xs font-semibold text-cyan-200">Archivo PDF listo:</span>
+                            <a id="pdf-download-link" href="#" download="Orden_CoreFix.pdf" class="text-xs font-extrabold bg-teal-500 text-slate-950 px-3.5 py-2 rounded-xl shadow-xs">
+                                Descargar .PDF
+                            </a>
+                        </div>
+
+                        <!-- 3) Copiar Resumen WhatsApp y 4) Nueva Orden Limpia -->
+                        <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                            <button type="button" onclick="copyWhatsAppSummary()" class="bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs py-3 px-4 rounded-xl transition flex items-center justify-center gap-1.5">
+                                <span>Copiar Resumen WhatsApp</span>
+                            </button>
+                            <button type="button" onclick="window.print()" class="bg-slate-700 hover:bg-slate-600 text-white font-bold text-xs py-3 px-4 rounded-xl transition flex items-center justify-center gap-1.5">
+                                <span>Imprimir Hoja</span>
+                            </button>
+                            <button type="button" onclick="resetOrder(true)" class="bg-slate-900 hover:bg-slate-950 text-slate-200 font-bold text-xs py-3 px-4 rounded-xl border border-slate-600 transition flex items-center justify-center gap-1.5">
+                                <span>Nueva Orden Limpia</span>
+                            </button>
+                        </div>
+                    </div>
+
+                    <!-- ======================================================= -->
+                    <!-- VISTA PREVIA DE LA NOTA DE RECEPCIÓN (FONDO BLANCO 1 HOJA) -->
+                    <!-- ======================================================= -->
+                    <div id="receipt-preview-box" class="overflow-x-auto">
+                        <div id="receipt-document" class="bg-white rounded-2xl border border-slate-300 p-5 sm:p-7 shadow-xl text-slate-900">
+                            <!-- Encabezado del recibo -->
+                            <div class="flex items-center justify-between gap-3 pb-3 border-b-2 border-teal-700">
+                                <div class="flex items-center gap-3">
+                                    <div class="w-16 h-16 flex-shrink-0 flex items-center justify-center overflow-hidden" data-logo-slot="receipt">
+                                        <img src="Gemini_Generated_Image_i80fk9i80fk9i80f.jpeg" alt="CoreFix Tulum" class="w-full h-full object-contain" onerror="renderFallbackLogo(this.parentElement, 'receipt')">
+                                    </div>
+                                    <div>
+                                        <div class="text-[11px] font-extrabold tracking-widest text-teal-700 uppercase">COREFIX TULUM · SERVICIO TÉCNICO</div>
+                                        <h3 class="text-lg sm:text-xl font-extrabold text-slate-900 leading-tight">Orden de Servicio y Recepción</h3>
+                                        <p class="text-[11px] text-slate-600">Tulum, Quintana Roo · WhatsApp: 951 903 6909</p>
+                                    </div>
+                                </div>
+
+                                <table class="border-collapse text-xs flex-shrink-0">
+                                    <thead>
+                                        <tr>
+                                            <th class="bg-teal-700 text-white font-bold px-2.5 py-1 border border-teal-700 text-left">Folio</th>
+                                            <th class="bg-teal-700 text-white font-bold px-2.5 py-1 border border-teal-700 text-left">Fecha / Hora</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        <tr>
+                                            <td id="rec-folio" class="px-2.5 py-1.5 border border-slate-300 font-extrabold text-slate-900">CF-001</td>
+                                            <td id="rec-fecha" class="px-2.5 py-1.5 border border-slate-300 font-semibold text-slate-800 whitespace-nowrap">--/--/----</td>
+                                        </tr>
+                                    </tbody>
+                                </table>
+                            </div>
+
+                            <!-- 1. Datos del cliente y equipo -->
+                            <div class="mt-3.5">
+                                <div class="text-[11px] font-extrabold uppercase tracking-wider text-teal-700 border-b border-slate-300 pb-1 mb-1.5">1. Datos del Cliente y del Dispositivo</div>
+                                <table class="w-full border-collapse text-xs">
+                                    <tbody>
+                                        <tr>
+                                            <th class="bg-slate-100 text-slate-700 font-bold text-left px-2.5 py-1.5 border border-slate-300 w-1/6">Cliente</th>
+                                            <td id="rec-cliente" class="px-2.5 py-1.5 border border-slate-300 font-semibold text-slate-900 w-2/5">—</td>
+                                            <th class="bg-slate-100 text-slate-700 font-bold text-left px-2.5 py-1.5 border border-slate-300 w-1/6">WhatsApp</th>
+                                            <td id="rec-telefono" class="px-2.5 py-1.5 border border-slate-300 font-semibold text-slate-900">—</td>
+                                        </tr>
+                                        <tr>
+                                            <th class="bg-slate-100 text-slate-700 font-bold text-left px-2.5 py-1.5 border border-slate-300">Equipo</th>
+                                            <td id="rec-equipo" class="px-2.5 py-1.5 border border-slate-300 font-semibold text-slate-900">—</td>
+                                            <th class="bg-slate-100 text-slate-700 font-bold text-left px-2.5 py-1.5 border border-slate-300">Color/Cap.</th>
+                                            <td id="rec-color" class="px-2.5 py-1.5 border border-slate-300 text-slate-800">—</td>
+                                        </tr>
+                                        <tr>
+                                            <th class="bg-slate-100 text-slate-700 font-bold text-left px-2.5 py-1.5 border border-slate-300">IMEI / Serie</th>
+                                            <td id="rec-imei" class="px-2.5 py-1.5 border border-slate-300 font-mono text-slate-900">—</td>
+                                            <th class="bg-slate-100 text-slate-700 font-bold text-left px-2.5 py-1.5 border border-slate-300">Estado Ini.</th>
+                                            <td id="rec-estado" class="px-2.5 py-1.5 border border-slate-300 text-slate-800">—</td>
+                                        </tr>
+                                        <tr>
+                                            <th class="bg-slate-100 text-slate-700 font-bold text-left px-2.5 py-1.5 border border-slate-300">Servicio</th>
+                                            <td id="rec-servicio" class="px-2.5 py-1.5 border border-slate-300 font-bold text-slate-900">—</td>
+                                            <th class="bg-slate-100 text-slate-700 font-bold text-left px-2.5 py-1.5 border border-slate-300">Entrega Est.</th>
+                                            <td id="rec-tiempo" class="px-2.5 py-1.5 border border-slate-300 font-semibold text-slate-800">Mismo día</td>
+                                        </tr>
+                                        <tr id="rec-nota-rapida-row" class="hidden">
+                                            <th class="bg-slate-100 text-slate-700 font-bold text-left px-2.5 py-1 border border-slate-300">Nota</th>
+                                            <td id="rec-nota-rapida" colspan="3" class="px-2.5 py-1 border border-slate-300 text-slate-700">—</td>
+                                        </tr>
+                                    </tbody>
+                                </table>
+                            </div>
+
+                            <!-- 2. Inspección Física Previa -->
+                            <div class="mt-3">
+                                <div class="text-[11px] font-extrabold uppercase tracking-wider text-teal-700 border-b border-slate-300 pb-1 mb-1.5">2. Inspección Física Previa</div>
+                                <table class="w-full border-collapse text-xs">
+                                    <thead>
+                                        <tr>
+                                            <th class="bg-teal-700 text-white font-bold text-left px-2 py-1 border border-teal-700 w-1/5">Pantalla</th>
+                                            <th class="bg-teal-700 text-white font-bold text-left px-2 py-1 border border-teal-700 w-1/5">Chasis/Tapa</th>
+                                            <th class="bg-teal-700 text-white font-bold text-left px-2 py-1 border border-teal-700 w-1/5">Bandeja/SIM</th>
+                                            <th class="bg-teal-700 text-white font-bold text-left px-2 py-1 border border-teal-700 w-1/5">Carga/Botones</th>
+                                            <th class="bg-teal-700 text-white font-bold text-left px-2 py-1 border border-teal-700 w-1/5">Enciende</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        <tr>
+                                            <td id="rec-pantalla" class="px-2 py-1.5 border border-slate-300 font-semibold text-slate-900">Sana</td>
+                                            <td id="rec-chasis" class="px-2 py-1.5 border border-slate-300 font-semibold text-slate-900">Buen estado</td>
+                                            <td id="rec-sim" class="px-2 py-1.5 border border-slate-300 font-semibold text-slate-900">Sin chip</td>
+                                            <td id="rec-carga" class="px-2 py-1.5 border border-slate-300 font-semibold text-slate-900">Funcionando</td>
+                                            <td id="rec-enciende" class="px-2 py-1.5 border border-slate-300 font-semibold text-slate-900">Sí</td>
+                                        </tr>
+                                        <tr>
+                                            <th class="bg-slate-100 text-slate-700 font-bold text-left px-2 py-1 border border-slate-300">Observaciones</th>
+                                            <td id="rec-notas-fisicas" colspan="4" class="px-2 py-1 border border-slate-300 text-slate-700">Sin observaciones adicionales</td>
+                                        </tr>
+                                    </tbody>
+                                </table>
+                            </div>
+
+                            <!-- 3. Cotización y Liquidación -->
+                            <div class="mt-3">
+                                <div class="text-[11px] font-extrabold uppercase tracking-wider text-teal-700 border-b border-slate-300 pb-1 mb-1.5">3. Cotización y Liquidación</div>
+                                <table class="w-full border-collapse text-xs">
+                                    <tbody>
+                                        <tr>
+                                            <th class="bg-slate-100 text-slate-700 font-bold text-left px-2.5 py-1.5 border border-slate-300 w-1/6">Costo Total</th>
+                                            <td id="rec-total" class="px-2.5 py-1.5 border border-slate-300 font-bold text-slate-900 w-1/6">$0.00 MXN</td>
+                                            <th class="bg-slate-100 text-slate-700 font-bold text-left px-2.5 py-1.5 border border-slate-300 w-1/6">Anticipo</th>
+                                            <td id="rec-anticipo" class="px-2.5 py-1.5 border border-slate-300 font-bold text-slate-900 w-1/6">$0.00 MXN</td>
+                                            <th class="bg-teal-50 text-teal-900 font-extrabold text-left px-2.5 py-1.5 border border-slate-300 w-1/6">Contra Entrega</th>
+                                            <td id="rec-saldo" class="px-2.5 py-1.5 border border-slate-300 font-extrabold text-teal-800 bg-teal-50 w-1/6">$0.00 MXN</td>
+                                        </tr>
+                                    </tbody>
+                                </table>
+                            </div>
+
+                            <!-- 4. Cláusulas de Servicio y Garantía (Sin palabra prohibida) -->
+                            <div class="mt-3 bg-slate-50 border-l-4 border-teal-700 border border-slate-200 p-2.5 rounded-r-lg">
+                                <div class="text-[11px] font-extrabold text-slate-900 uppercase mb-1">Cláusulas de Servicio y Garantía — CoreFix Tulum</div>
+                                <ol class="list-decimal pl-4 text-[10.5px] text-slate-700 space-y-0.5 leading-snug">
+                                    <li><strong>Borrado de datos:</strong> El proceso deja el equipo limpio de fábrica; CoreFix Tulum no se hace responsable por información previa no respaldada.</li>
+                                    <li><strong>Garantía:</strong> Cobertura válida mientras el equipo se use normalmente; la garantía se invalida automáticamente si el usuario <strong>formatea o restablece de fábrica</strong> el teléfono o <strong>instala actualizaciones del sistema</strong>.</li>
+                                    <li><strong>Pago contra entrega:</strong> El saldo restante se liquida al momento de entregar y probar el correcto funcionamiento del equipo.</li>
+                                </ol>
+                            </div>
+
+                            <!-- 5. Firmas -->
+                            <div class="mt-3.5 grid grid-cols-2 gap-6 pt-1 items-end">
+                                <div class="text-center">
+                                    <div class="h-14 flex items-end justify-center pb-1">
+                                        <img id="rec-sig-img" src="" alt="Firma del cliente" class="max-h-14 max-w-full hidden object-contain">
+                                        <span id="rec-sig-placeholder" class="text-[10px] text-slate-400 italic">Sin firma registrada</span>
+                                    </div>
+                                    <div class="border-t border-slate-500 pt-1 text-[11px] font-bold text-slate-900">Firma de Conformidad del Cliente</div>
+                                    <div class="text-[9.5px] text-slate-500">Acepto condiciones de recepción y garantía</div>
+                                </div>
+                                <div class="text-center">
+                                    <div class="h-14 flex items-end justify-center pb-1">
+                                        <span class="text-xs font-extrabold tracking-wider text-teal-700">COREFIX TULUM</span>
+                                    </div>
+                                    <div class="border-t border-slate-500 pt-1 text-[11px] font-bold text-slate-900">Recibido por CoreFix Tulum</div>
+                                    <div class="text-[9.5px] text-slate-500">Tulum, Q. Roo · WhatsApp: 951 903 6909</div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="no-print flex justify-start">
+                        <button type="button" onclick="goToStep(4)" class="bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-sm px-5 py-3 rounded-2xl border border-slate-700 transition">
+                            ← Volver a Cotización
+                        </button>
+                    </div>
+                </section>
+            </main>
+        </div>
+
+        <!-- =================================================================== -->
+        <!-- PESTAÑA 2: APARTADO DE ÓRDENES GUARDADAS (HISTORIAL EN LOCALSTORAGE) -->
+        <!-- =================================================================== -->
+        <div id="tab-ordenes-guardadas" class="no-print hidden flex-1 max-w-3xl w-full mx-auto px-4 py-5 pb-14 space-y-5">
+
+            <!-- Tarjetas de resumen rápido arriba -->
+            <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div class="bg-slate-800/90 border border-slate-700 rounded-2xl p-3.5 shadow-sm">
+                    <div class="text-[11px] font-bold uppercase tracking-wider text-slate-400">Total Órdenes</div>
+                    <div id="stat-total-orders" class="text-2xl font-extrabold text-white mt-1">0</div>
+                </div>
+                <div class="bg-slate-800/90 border border-slate-700 rounded-2xl p-3.5 shadow-sm">
+                    <div class="text-[11px] font-bold uppercase tracking-wider text-amber-400">En Proceso</div>
+                    <div id="stat-in-progress" class="text-2xl font-extrabold text-amber-300 mt-1">0</div>
+                </div>
+                <div class="bg-slate-800/90 border border-slate-700 rounded-2xl p-3.5 shadow-sm">
+                    <div class="text-[11px] font-bold uppercase tracking-wider text-cyan-400">Listas / Entregadas</div>
+                    <div id="stat-completed" class="text-2xl font-extrabold text-cyan-300 mt-1">0</div>
+                </div>
+                <div class="bg-slate-800/90 border border-teal-700/60 rounded-2xl p-3.5 shadow-sm">
+                    <div class="text-[11px] font-bold uppercase tracking-wider text-teal-400">Ingresos Totales</div>
+                    <div id="stat-total-revenue" class="text-xl sm:text-2xl font-extrabold text-emerald-300 mt-1 truncate">$0</div>
+                </div>
+            </div>
+
+            <!-- Buscador en tiempo real y filtros por estado -->
+            <div class="bg-slate-800/80 border border-slate-700 rounded-2xl p-4 space-y-3 shadow-md">
+                <div class="relative">
+                    <svg class="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/>
+                    </svg>
+                    <input type="text" id="history-search-input" oninput="renderOrdersHistory()" placeholder="Buscar por cliente, teléfono, modelo, IMEI o folio..." class="w-full rounded-xl border border-slate-600 bg-slate-900 pl-10 pr-4 py-3 text-sm text-white placeholder-slate-400 focus:border-teal-500 focus:outline-none">
+                </div>
+
+                <!-- Filtros por estado -->
+                <div class="flex flex-wrap gap-2" id="history-filter-buttons">
+                    <button type="button" onclick="setHistoryFilter('Todas')" class="filter-btn px-3 py-1.5 rounded-xl text-xs font-bold border transition bg-teal-600 text-white border-teal-500">Todas</button>
+                    <button type="button" onclick="setHistoryFilter('En proceso')" class="filter-btn px-3 py-1.5 rounded-xl text-xs font-bold border transition bg-slate-900 text-slate-300 border-slate-700 hover:border-amber-500">En proceso</button>
+                    <button type="button" onclick="setHistoryFilter('Lista para entregar')" class="filter-btn px-3 py-1.5 rounded-xl text-xs font-bold border transition bg-slate-900 text-slate-300 border-slate-700 hover:border-cyan-500">Lista para entregar</button>
+                    <button type="button" onclick="setHistoryFilter('Entregada')" class="filter-btn px-3 py-1.5 rounded-xl text-xs font-bold border transition bg-slate-900 text-slate-300 border-slate-700 hover:border-emerald-500">Entregada</button>
+                </div>
+            </div>
+
+            <!-- Lista de tarjetas de órdenes guardadas -->
+            <div id="orders-list-container" class="space-y-3">
+                <!-- Renderizado dinámico por JS -->
+            </div>
+
+            <!-- Herramientas de respaldo al pie del historial -->
+            <div class="bg-slate-800/60 border border-slate-700/80 rounded-2xl p-4 flex flex-col sm:flex-row items-center justify-between gap-3">
+                <div>
+                    <h4 class="text-xs font-extrabold uppercase tracking-wider text-slate-300">Respaldo de Base de Datos Local</h4>
+                    <p class="text-[11px] text-slate-400 mt-0.5">Exporta o restaura tus órdenes almacenadas en formato JSON.</p>
+                </div>
+                <div class="flex items-center gap-2 w-full sm:w-auto">
+                    <button type="button" onclick="exportBackupJSON()" class="flex-1 sm:flex-initial bg-slate-900 hover:bg-slate-950 text-cyan-300 border border-teal-700/70 text-xs font-bold px-3.5 py-2.5 rounded-xl transition">
+                        Exportar Respaldo (.json)
+                    </button>
+                    <label class="flex-1 sm:flex-initial cursor-pointer bg-slate-900 hover:bg-slate-950 text-slate-200 border border-slate-600 text-xs font-bold px-3.5 py-2.5 rounded-xl text-center transition">
+                        Importar Respaldo
+                        <input type="file" id="import-json-input" accept=".json,application/json" class="hidden" onchange="importBackupJSON(event)">
+                    </label>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Contenedor offscreen de ancho fijo (760px) para generar PDF nítido en iPhone -->
+    <div id="pdf-offscreen-wrapper" aria-hidden="true"></div>
+
+    <script>
+        // =====================================================================
+        // CLAVES DE ALMACENAMIENTO Y CONSTANTES DE NEGOCIO
+        // =====================================================================
+        const PIN_CODE = '2008';
+        const STORAGE_UNLOCKED_KEY = 'corefix_unlocked';
+        const STORAGE_CUSTOM_LOGO_KEY = 'corefix_custom_logo';
+        const STORAGE_ORDERS_KEY = 'corefix_orders_db_v1';
+        const STORAGE_COUNTER_KEY = 'corefix_folio_counter';
+        const DEFAULT_LOGO_FILENAME = 'Gemini_Generated_Image_i80fk9i80fk9i80f.jpeg';
+
+        let currentPinBuffer = '';
+        let historyStatusFilter = 'Todas';
+        let editingOrderId = null;
+
+        const state = {
+            id: null,
+            currentTab: 'new',
+            currentStep: 1,
+            folio: 'CF-001',
+            fechaHora: '',
+            cliente: '',
+            telefono: '',
+            notaRapida: '',
+            marca: '',
+            modelo: '',
+            color: '',
+            imei: '',
+            estadoInicial: '',
+            pantalla: 'Sana',
+            chasis: 'Buen estado',
+            sim: 'Sin chip',
+            carga: 'Funcionando',
+            enciende: 'Sí',
+            notasFisicas: '',
+            servicio: '',
+            tiempoEntrega: 'Mismo día',
+            total: 0,
+            anticipo: 0,
+            saldo: 0,
+            aceptaTerminos: true,
+            status: 'En proceso',
+            signatureDataUrl: ''
+        };
+
+        // =====================================================================
+        // FALLBACK SVG FIEL AL EMBLEMA OFICIAL DE COREFIX TULUM
+        // =====================================================================
+        function getFallbackLogoSVG(variant) {
+            const uid = variant + '_' + Math.floor(Math.random() * 100000);
+            if (variant === 'header') {
+                return `
+                <svg class="w-full h-full" viewBox="0 0 100 100" fill="none" xmlns="http://www.w3.org/2000/svg">
+                    <defs>
+                        <linearGradient id="cfTeal_${uid}" x1="10" y1="10" x2="90" y2="90" gradientUnits="userSpaceOnUse">
+                            <stop offset="0%" stop-color="#06b6d4"/>
+                            <stop offset="100%" stop-color="#0d9488"/>
+                        </linearGradient>
+                        <linearGradient id="cfMetal_${uid}" x1="20" y1="20" x2="80" y2="80" gradientUnits="userSpaceOnUse">
+                            <stop offset="0%" stop-color="#94a3b8"/>
+                            <stop offset="50%" stop-color="#475569"/>
+                            <stop offset="100%" stop-color="#94a3b8"/>
+                        </linearGradient>
+                    </defs>
+                    <path d="M32 10H68L90 32V68L68 90H32L10 68V32L32 10Z" stroke="url(#cfTeal_${uid})" stroke-width="6" stroke-linejoin="round"/>
+                    <path d="M22 36L36 22M64 22L78 36M78 64L64 78M36 78L22 64" stroke="url(#cfMetal_${uid})" stroke-width="3.5" stroke-linecap="round"/>
+                    <path d="M46 28H34L24 38V62L34 72H46" stroke="url(#cfMetal_${uid})" stroke-width="6.5" stroke-linecap="round" stroke-linejoin="round"/>
+                    <path d="M54 72V28H76M54 49H70" stroke="url(#cfTeal_${uid})" stroke-width="6.5" stroke-linecap="round" stroke-linejoin="round"/>
+                    <circle cx="50" cy="49" r="6" fill="#ffffff" stroke="url(#cfTeal_${uid})" stroke-width="3.2"/>
+                    <circle cx="50" cy="49" r="2.2" fill="#06b6d4"/>
+                </svg>`;
+            }
+            return `
+            <svg class="w-full h-full" viewBox="0 0 160 155" fill="none" xmlns="http://www.w3.org/2000/svg">
+                <defs>
+                    <linearGradient id="cfTealFull_${uid}" x1="30" y1="10" x2="130" y2="105" gradientUnits="userSpaceOnUse">
+                        <stop offset="0%" stop-color="#06b6d4"/>
+                        <stop offset="100%" stop-color="#0d9488"/>
+                    </linearGradient>
+                    <linearGradient id="cfMetalFull_${uid}" x1="25" y1="15" x2="135" y2="125" gradientUnits="userSpaceOnUse">
+                        <stop offset="0%" stop-color="#94a3b8"/>
+                        <stop offset="45%" stop-color="#334155"/>
+                        <stop offset="100%" stop-color="#64748b"/>
+                    </linearGradient>
+                </defs>
+                <!-- Octágono geométrico con trazos de circuito -->
+                <path d="M62 12H98L120 34V70L98 92H62L40 70V34L62 12Z" stroke="url(#cfTealFull_${uid})" stroke-width="5.5" stroke-linejoin="round"/>
+                <path d="M52 38L66 24M94 24L108 38M108 66L94 80M66 80L52 66" stroke="url(#cfMetalFull_${uid})" stroke-width="3" stroke-linecap="round"/>
+                <!-- Letras CF alrededor del nodo central -->
+                <path d="M76 30H64L54 40V64L64 74H76" stroke="url(#cfMetalFull_${uid})" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+                <path d="M84 74V30H106M84 51H100" stroke="url(#cfTealFull_${uid})" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+                <!-- Nodo circular brillante en el centro -->
+                <circle cx="80" cy="51" r="6" fill="#ffffff" stroke="url(#cfTealFull_${uid})" stroke-width="3"/>
+                <circle cx="80" cy="51" r="2.5" fill="#06b6d4"/>
+                <!-- Tipografía COREFIX + TULUM -->
+                <text x="80" y="121" text-anchor="middle" font-family="Inter, sans-serif" font-weight="800" font-size="23" letter-spacing="2.5" fill="url(#cfMetalFull_${uid})">COREFIX</text>
+                <text x="80" y="141" text-anchor="middle" font-family="Inter, sans-serif" font-weight="700" font-size="13" letter-spacing="6" fill="#0d9488">TULUM</text>
+            </svg>`;
+        }
+
+        function renderFallbackLogo(container, variant) {
+            if (!container) return;
+            container.innerHTML = getFallbackLogoSVG(variant);
+        }
+
+        function applyCustomLogoToAllSlots(customDataUrl) {
+            const slots = document.querySelectorAll('[data-logo-slot]');
+            slots.forEach(slot => {
+                const variant = slot.getAttribute('data-logo-slot') || 'header';
+                const srcToUse = customDataUrl || DEFAULT_LOGO_FILENAME;
+                slot.innerHTML = `<img src="${srcToUse}" alt="CoreFix Tulum" class="w-full h-full object-contain" onerror="renderFallbackLogo(this.parentElement, '${variant}')">`;
+            });
+        }
+
+        function handleLogoUpload(event) {
+            const file = event.target.files && event.target.files[0];
+            if (!file) return;
+            const reader = new FileReader();
+            reader.onload = function(e) {
+                const dataUrl = e.target.result;
+                try {
+                    localStorage.setItem(STORAGE_CUSTOM_LOGO_KEY, dataUrl);
+                } catch (err) {
+                    // Si excede localStorage, se mantiene en memoria durante la sesión
+                }
+                applyCustomLogoToAllSlots(dataUrl);
+                showToast('Logotipo actualizado en toda la app');
+            };
+            reader.readAsDataURL(file);
+        }
+
+        // =====================================================================
+        // PANTALLA DE BLOQUEO CON PIN (2008)
+        // =====================================================================
+        function initPinLock() {
+            const lockScreen = document.getElementById('pin-lock-screen');
+            if (localStorage.getItem(STORAGE_UNLOCKED_KEY) === 'true') {
+                lockScreen.classList.add('hidden');
+            } else {
+                lockScreen.classList.remove('hidden');
+            }
+
+            document.addEventListener('keydown', (e) => {
+                if (lockScreen.classList.contains('hidden')) return;
+                if (e.key >= '0' && e.key <= '9') {
+                    e.preventDefault();
+                    enterPinDigit(e.key);
+                } else if (e.key === 'Backspace' || e.key === 'Delete') {
+                    e.preventDefault();
+                    backspacePinDigit();
+                } else if (e.key === 'Escape') {
+                    e.preventDefault();
+                    clearPinInput();
+                }
+            });
+        }
+
+        function updatePinDots() {
+            const dots = document.querySelectorAll('#pin-dots-container .pin-dot');
+            dots.forEach((dot, idx) => {
+                if (idx < currentPinBuffer.length) {
+                    dot.classList.remove('border-slate-600', 'bg-transparent');
+                    dot.classList.add('border-cyan-400', 'bg-teal-400', 'scale-110');
+                } else {
+                    dot.classList.add('border-slate-600', 'bg-transparent');
+                    dot.classList.remove('border-cyan-400', 'bg-teal-400', 'scale-110');
+                }
+            });
+        }
+
+        function enterPinDigit(digit) {
+            if (currentPinBuffer.length >= 4) return;
+            document.getElementById('pin-error-msg').classList.add('opacity-0');
+            currentPinBuffer += digit;
+            updatePinDots();
+
+            if (currentPinBuffer.length === 4) {
+                setTimeout(verifyPin, 120);
+            }
+        }
+
+        function backspacePinDigit() {
+            if (currentPinBuffer.length === 0) return;
+            currentPinBuffer = currentPinBuffer.slice(0, -1);
+            updatePinDots();
+        }
+
+        function clearPinInput() {
+            currentPinBuffer = '';
+            document.getElementById('pin-error-msg').classList.add('opacity-0');
+            updatePinDots();
+        }
+
+        function verifyPin() {
+            if (currentPinBuffer === PIN_CODE) {
+                localStorage.setItem(STORAGE_UNLOCKED_KEY, 'true');
+                const lockScreen = document.getElementById('pin-lock-screen');
+                lockScreen.classList.add('opacity-0');
+                setTimeout(() => {
+                    lockScreen.classList.add('hidden');
+                    lockScreen.classList.remove('opacity-0');
+                }, 260);
+                currentPinBuffer = '';
+                updatePinDots();
+                showToast('Bienvenido a CoreFix Tulum');
+            } else {
+                const dotsContainer = document.getElementById('pin-dots-container');
+                const errorMsg = document.getElementById('pin-error-msg');
+                errorMsg.classList.remove('opacity-0');
+                dotsContainer.classList.remove('animate-pin-shake');
+                void dotsContainer.offsetWidth;
+                dotsContainer.classList.add('animate-pin-shake');
+
+                setTimeout(() => {
+                    currentPinBuffer = '';
+                    updatePinDots();
+                }, 350);
+            }
+        }
+
+        function lockApp() {
+            localStorage.removeItem(STORAGE_UNLOCKED_KEY);
+            currentPinBuffer = '';
+            updatePinDots();
+            document.getElementById('pin-error-msg').classList.add('opacity-0');
+            document.getElementById('pin-lock-screen').classList.remove('hidden');
+        }
+
+        // =====================================================================
+        // INICIALIZACIÓN DE LA APLICACIÓN
+        // =====================================================================
+        window.addEventListener('DOMContentLoaded', () => {
+            initPinLock();
+            const savedLogo = localStorage.getItem(STORAGE_CUSTOM_LOGO_KEY);
+            if (savedLogo) {
+                applyCustomLogoToAllSlots(savedLogo);
+            }
+            initFolioAndDateTime();
+            initDefaultInspectionButtons();
+            initSignatureCanvas();
+            refreshOrdersUI();
+            goToStep(1);
+            updateLive();
+        });
+
+        function getNextConsecutiveFolio() {
+            const orders = getOrdersFromStorage();
+            let maxNum = 0;
+            orders.forEach(o => {
+                const match = (o.folio || '').match(/(\d+)$/);
+                if (match) {
+                    const num = parseInt(match[1], 10);
+                    if (!isNaN(num) && num > maxNum) maxNum = num;
+                }
+            });
+            const storedCounter = parseInt(localStorage.getItem(STORAGE_COUNTER_KEY) || '1', 10);
+            const nextNum = Math.max(maxNum + 1, isNaN(storedCounter) ? 1 : storedCounter);
+            return 'CF-' + String(nextNum).padStart(3, '0');
+        }
+
+        function getCurrentDateTimeLocalString() {
+            const now = new Date();
+            const yyyy = now.getFullYear();
+            const mm = String(now.getMonth() + 1).padStart(2, '0');
+            const dd = String(now.getDate()).padStart(2, '0');
+            const hh = String(now.getHours()).padStart(2, '0');
+            const min = String(now.getMinutes()).padStart(2, '0');
+            return `${yyyy}-${mm}-${dd}T${hh}:${min}`;
+        }
+
+        function initFolioAndDateTime() {
+            const nextFolio = getNextConsecutiveFolio();
+            state.folio = nextFolio;
+            document.getElementById('input-folio').value = nextFolio;
+            document.getElementById('badge-folio-top').textContent = nextFolio;
+
+            const dtNow = getCurrentDateTimeLocalString();
+            state.fechaHora = dtNow;
+            document.getElementById('input-fecha-hora').value = dtNow;
+        }
+
+        // =====================================================================
+        // NAVEGACIÓN ENTRE PESTAÑAS PRINCIPALES Y 5 PASOS
+        // =====================================================================
+        function switchMainTab(tabName) {
+            state.currentTab = tabName;
+            const tabNew = document.getElementById('tab-nueva-orden');
+            const tabHistory = document.getElementById('tab-ordenes-guardadas');
+            const btnNew = document.getElementById('tab-btn-new');
+            const btnHistory = document.getElementById('tab-btn-history');
+
+            if (tabName === 'new') {
+                tabNew.classList.remove('hidden');
+                tabHistory.classList.add('hidden');
+                btnNew.className = 'py-2.5 px-3 rounded-xl text-xs sm:text-sm font-extrabold transition flex items-center justify-center gap-2 bg-teal-600 text-white shadow-md';
+                btnHistory.className = 'py-2.5 px-3 rounded-xl text-xs sm:text-sm font-extrabold transition flex items-center justify-center gap-2 text-slate-300 hover:text-white';
+                if (state.currentStep === 5) {
+                    resizeSignatureCanvas();
+                }
+            } else {
+                tabNew.classList.add('hidden');
+                tabHistory.classList.remove('hidden');
+                btnHistory.className = 'py-2.5 px-3 rounded-xl text-xs sm:text-sm font-extrabold transition flex items-center justify-center gap-2 bg-teal-600 text-white shadow-md';
+                btnNew.className = 'py-2.5 px-3 rounded-xl text-xs sm:text-sm font-extrabold transition flex items-center justify-center gap-2 text-slate-300 hover:text-white';
+                refreshOrdersUI();
+            }
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+        }
+
+        function goToStep(stepNumber) {
+            state.currentStep = stepNumber;
+            for (let i = 1; i <= 5; i++) {
+                const panel = document.getElementById(`step-${i}-panel`);
+                const navBtn = document.getElementById(`nav-step-${i}`);
+                const badge = navBtn.querySelector('.step-badge');
+
+                if (i === stepNumber) {
+                    panel.classList.remove('hidden');
+                    navBtn.classList.add('bg-teal-600/25', 'text-white');
+                    navBtn.classList.remove('text-slate-400');
+                    badge.classList.add('bg-teal-400', 'text-slate-950');
+                    badge.classList.remove('bg-slate-800', 'text-slate-300', 'bg-teal-900', 'text-cyan-200');
+                } else if (i < stepNumber) {
+                    panel.classList.add('hidden');
+                    navBtn.classList.remove('bg-teal-600/25', 'text-white');
+                    navBtn.classList.add('text-cyan-300');
+                    badge.classList.add('bg-teal-900', 'text-cyan-200');
+                    badge.classList.remove('bg-teal-400', 'text-slate-950', 'bg-slate-800', 'text-slate-300');
+                } else {
+                    panel.classList.add('hidden');
+                    navBtn.classList.remove('bg-teal-600/25', 'text-white', 'text-cyan-300');
+                    navBtn.classList.add('text-slate-400');
+                    badge.classList.add('bg-slate-800', 'text-slate-300');
+                    badge.classList.remove('bg-teal-400', 'text-slate-950', 'bg-teal-900', 'text-cyan-200');
+                }
+            }
+
+            if (stepNumber === 5) {
+                resizeSignatureCanvas();
+                updateLive();
+            }
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+        }
+
+        // =====================================================================
+        // CONTROLES RÁPIDOS DE MARCA, IMEI, INSPECCIÓN Y SERVICIO
+        // =====================================================================
+        function selectBrand(brandName) {
+            document.getElementById('input-marca').value = brandName;
+            document.querySelectorAll('.brand-btn').forEach(btn => {
+                if (btn.textContent.trim() === brandName) {
+                    btn.classList.add('bg-teal-600', 'text-white', 'border-teal-400');
+                    btn.classList.remove('bg-slate-900', 'text-slate-200', 'border-slate-600');
+                } else {
+                    btn.classList.remove('bg-teal-600', 'text-white', 'border-teal-400');
+                    btn.classList.add('bg-slate-900', 'text-slate-200', 'border-slate-600');
+                }
+            });
+            updateLive();
+        }
+
+        function handleImeiInput() {
+            const imeiEl = document.getElementById('input-imei');
+            const digitsOnly = imeiEl.value.replace(/\D/g, '');
+            const counterEl = document.getElementById('imei-counter');
+            counterEl.textContent = `${digitsOnly.length} / 15 dígitos`;
+            if (digitsOnly.length === 15) {
+                counterEl.className = 'text-[11px] font-bold text-emerald-300 bg-emerald-950 border border-emerald-700 px-2 py-0.5 rounded-md';
+            } else {
+                counterEl.className = 'text-[11px] font-bold text-slate-300 bg-slate-700 px-2 py-0.5 rounded-md';
+            }
+            updateLive();
+        }
+
+        function setImeiNoVisible() {
+            document.getElementById('input-imei').value = 'Sin acceso / No visible';
+            document.getElementById('imei-counter').textContent = 'N/A';
+            document.getElementById('imei-counter').className = 'text-[11px] font-bold text-cyan-300 bg-teal-950 border border-teal-700 px-2 py-0.5 rounded-md';
+            updateLive();
+        }
+
+        function selectLockState(lockLabel) {
+            document.getElementById('input-estado-inicial').value = lockLabel;
+            document.querySelectorAll('.lock-btn').forEach(btn => {
+                if (btn.textContent.trim() === lockLabel) {
+                    btn.classList.add('bg-teal-600', 'text-white', 'border-teal-400');
+                    btn.classList.remove('bg-slate-900', 'text-slate-200', 'border-slate-600');
+                } else {
+                    btn.classList.remove('bg-teal-600', 'text-white', 'border-teal-400');
+                    btn.classList.add('bg-slate-900', 'text-slate-200', 'border-slate-600');
+                }
+            });
+            updateLive();
+        }
+
+        function initDefaultInspectionButtons() {
+            const defaults = {
+                pantalla: 'Sana',
+                chasis: 'Buen estado',
+                sim: 'Sin chip',
+                carga: 'Funcionando',
+                enciende: 'Sí'
+            };
+            Object.entries(defaults).forEach(([group, val]) => {
+                setInspectionGroupValue(group, val);
+            });
+        }
+
+        function setInspectionGroupValue(group, val) {
+            state[group] = val;
+            const container = document.querySelector(`[data-group="${group}"]`);
+            if (!container) return;
+            container.querySelectorAll('.insp-btn').forEach(btn => {
+                if (btn.textContent.trim() === val) {
+                    btn.classList.add('bg-teal-600', 'text-white', 'border-teal-400');
+                    btn.classList.remove('bg-slate-900', 'text-slate-200', 'border-slate-600');
+                } else {
+                    btn.classList.remove('bg-teal-600', 'text-white', 'border-teal-400');
+                    btn.classList.add('bg-slate-900', 'text-slate-200', 'border-slate-600');
+                }
+            });
+        }
+
+        function selectInspection(group, value, clickedBtn) {
+            setInspectionGroupValue(group, value);
+            updateLive();
+        }
+
+        function selectService(serviceName) {
+            document.getElementById('input-servicio').value = serviceName;
+            document.querySelectorAll('.srv-btn').forEach(btn => {
+                if (btn.textContent.trim() === serviceName) {
+                    btn.classList.add('bg-teal-600', 'text-white', 'border-teal-400');
+                    btn.classList.remove('bg-slate-900', 'text-slate-200', 'border-slate-600');
+                } else {
+                    btn.classList.remove('bg-teal-600', 'text-white', 'border-teal-400');
+                    btn.classList.add('bg-slate-900', 'text-slate-200', 'border-slate-600');
+                }
+            });
+            updateLive();
+        }
+
+        function setDeliveryTime(timeLabel) {
+            document.getElementById('input-tiempo').value = timeLabel;
+            updateLive();
+        }
+
+        function calculateBalance() {
+            const total = Math.max(0, parseFloat(document.getElementById('input-total').value) || 0);
+            const anticipo = Math.max(0, parseFloat(document.getElementById('input-anticipo').value) || 0);
+            const saldo = Math.max(0, total - anticipo);
+
+            state.total = total;
+            state.anticipo = anticipo;
+            state.saldo = saldo;
+
+            document.getElementById('display-saldo-form').textContent = formatCurrency(saldo);
+            updateLive();
+        }
+
+        function formatCurrency(amount) {
+            return '$' + Number(amount || 0).toLocaleString('es-MX', {
+                minimumFractionDigits: 2,
+                maximumFractionDigits: 2
+            }) + ' MXN';
+        }
+
+        function formatDisplayDateTime(dtLocalStr) {
+            if (!dtLocalStr) return '--/--/----';
+            const [datePart, timePart] = dtLocalStr.split('T');
+            if (!datePart) return dtLocalStr;
+            const parts = datePart.split('-');
+            const formattedDate = parts.length === 3 ? `${parts[2]}/${parts[1]}/${parts[0]}` : datePart;
+            return timePart ? `${formattedDate} ${timePart}` : formattedDate;
+        }
+
+        // =====================================================================
+        // SINCRONIZACIÓN EN VIVO HACIA LA VISTA PREVIA DE LA NOTA
+        // =====================================================================
+        function updateLive() {
+            state.folio = document.getElementById('input-folio').value.trim() || 'CF-001';
+            state.fechaHora = document.getElementById('input-fecha-hora').value;
+            state.cliente = document.getElementById('input-cliente').value.trim();
+            state.telefono = document.getElementById('input-telefono').value.trim();
+            state.notaRapida = document.getElementById('input-nota-rapida').value.trim();
+            state.marca = document.getElementById('input-marca').value.trim();
+            state.modelo = document.getElementById('input-modelo').value.trim();
+            state.color = document.getElementById('input-color').value.trim();
+            state.imei = document.getElementById('input-imei').value.trim();
+            state.estadoInicial = document.getElementById('input-estado-inicial').value.trim();
+            state.notasFisicas = document.getElementById('input-notas-fisicas').value.trim();
+            state.servicio = document.getElementById('input-servicio').value.trim();
+            state.tiempoEntrega = document.getElementById('input-tiempo').value.trim() || 'Mismo día';
+            state.aceptaTerminos = document.getElementById('check-terminos').checked;
+
+            document.getElementById('badge-folio-top').textContent = state.folio;
+            document.getElementById('rec-folio').textContent = state.folio;
+            document.getElementById('rec-fecha').textContent = formatDisplayDateTime(state.fechaHora);
+            document.getElementById('rec-cliente').textContent = state.cliente || 'Cliente Mostrador';
+            document.getElementById('rec-telefono').textContent = state.telefono || 'No proporcionado';
+
+            const equipoFull = [state.marca, state.modelo].filter(Boolean).join(' ') || 'No especificado';
+            document.getElementById('rec-equipo').textContent = equipoFull;
+            document.getElementById('rec-color').textContent = state.color || '—';
+            document.getElementById('rec-imei').textContent = state.imei || 'No visible / N/A';
+            document.getElementById('rec-estado').textContent = state.estadoInicial || 'Estándar';
+            document.getElementById('rec-servicio').textContent = state.servicio || 'Servicio técnico especializado';
+            document.getElementById('rec-tiempo').textContent = state.tiempoEntrega;
+
+            const notaRow = document.getElementById('rec-nota-rapida-row');
+            if (state.notaRapida) {
+                notaRow.classList.remove('hidden');
+                document.getElementById('rec-nota-rapida').textContent = state.notaRapida;
+            } else {
+                notaRow.classList.add('hidden');
+            }
+
+            document.getElementById('rec-pantalla').textContent = state.pantalla;
+            document.getElementById('rec-chasis').textContent = state.chasis;
+            document.getElementById('rec-sim').textContent = state.sim;
+            document.getElementById('rec-carga').textContent = state.carga;
+            document.getElementById('rec-enciende').textContent = state.enciende;
+            document.getElementById('rec-notas-fisicas').textContent = state.notasFisicas || 'Sin observaciones adicionales';
+
+            document.getElementById('rec-total').textContent = formatCurrency(state.total);
+            document.getElementById('rec-anticipo').textContent = formatCurrency(state.anticipo);
+            document.getElementById('rec-saldo').textContent = formatCurrency(state.saldo);
+        }
+
+        // =====================================================================
+        // CANVAS DE FIRMA TÁCTIL RETINA HD (TOUCH Y MOUSE)
+        // =====================================================================
+        let sigCanvas = null;
+        let sigCtx = null;
+        let isDrawing = false;
+        let hasSigned = false;
+
+        function initSignatureCanvas() {
+            sigCanvas = document.getElementById('signature-pad');
+            sigCtx = sigCanvas.getContext('2d');
+            resizeSignatureCanvas();
+
+            window.addEventListener('resize', () => {
+                if (state.currentStep === 5 && !hasSigned) {
+                    resizeSignatureCanvas();
+                }
+            });
+
+            sigCanvas.addEventListener('pointerdown', startStroke);
+            sigCanvas.addEventListener('pointermove', drawStroke);
+            sigCanvas.addEventListener('pointerup', endStroke);
+            sigCanvas.addEventListener('pointercancel', endStroke);
+        }
+
+        function resizeSignatureCanvas() {
+            if (!sigCanvas) return;
+            const rect = sigCanvas.getBoundingClientRect();
+            if (rect.width === 0 || rect.height === 0) return;
+            const dpr = Math.max(window.devicePixelRatio || 1, 2);
+            sigCanvas.width = rect.width * dpr;
+            sigCanvas.height = rect.height * dpr;
+            sigCtx.scale(dpr, dpr);
+            sigCtx.lineCap = 'round';
+            sigCtx.lineJoin = 'round';
+            sigCtx.lineWidth = 2.4;
+            sigCtx.strokeStyle = '#0f172a';
+
+            // Si había una firma previa cargada desde el historial, redibujarla en el canvas
+            if (state.signatureDataUrl) {
+                const img = new Image();
+                img.onload = function() {
+                    sigCtx.drawImage(img, 0, 0, rect.width, rect.height);
+                };
+                img.src = state.signatureDataUrl;
+            }
+        }
+
+        function getPointerPos(e) {
+            const rect = sigCanvas.getBoundingClientRect();
+            return {
+                x: e.clientX - rect.left,
+                y: e.clientY - rect.top
+            };
+        }
+
+        function startStroke(e) {
+            e.preventDefault();
+            isDrawing = true;
+            sigCanvas.setPointerCapture(e.pointerId);
+            const pos = getPointerPos(e);
+            sigCtx.beginPath();
+            sigCtx.moveTo(pos.x, pos.y);
+        }
+
+        function drawStroke(e) {
+            if (!isDrawing) return;
+            e.preventDefault();
+            const pos = getPointerPos(e);
+            sigCtx.lineTo(pos.x, pos.y);
+            sigCtx.stroke();
+            hasSigned = true;
+        }
+
+        function endStroke(e) {
+            if (!isDrawing) return;
+            isDrawing = false;
+            syncSignatureImage();
+        }
+
+        function syncSignatureImage() {
+            const imgEl = document.getElementById('rec-sig-img');
+            const placeholderEl = document.getElementById('rec-sig-placeholder');
+            if (hasSigned && sigCanvas) {
+                const dataUrl = sigCanvas.toDataURL('image/png');
+                state.signatureDataUrl = dataUrl;
+                imgEl.src = dataUrl;
+                imgEl.classList.remove('hidden');
+                placeholderEl.classList.add('hidden');
+            } else if (state.signatureDataUrl) {
+                imgEl.src = state.signatureDataUrl;
+                imgEl.classList.remove('hidden');
+                placeholderEl.classList.add('hidden');
+            } else {
+                imgEl.src = '';
+                imgEl.classList.add('hidden');
+                placeholderEl.classList.remove('hidden');
+            }
+        }
+
+        function clearSignature() {
+            hasSigned = false;
+            state.signatureDataUrl = '';
+            if (sigCanvas && sigCtx) {
+                const rect = sigCanvas.getBoundingClientRect();
+                sigCtx.clearRect(0, 0, rect.width, rect.height);
+                resizeSignatureCanvas();
+            }
+            syncSignatureImage();
+            showToast('Firma limpiada');
+        }
+
+        // =====================================================================
+        // ALMACÉN / HISTORIAL DE ÓRDENES EN LOCALSTORAGE
+        // =====================================================================
+        function getOrdersFromStorage() {
+            try {
+                const raw = localStorage.getItem(STORAGE_ORDERS_KEY);
+                const parsed = raw ? JSON.parse(raw) : [];
+                return Array.isArray(parsed) ? parsed : [];
+            } catch (e) {
+                return [];
+            }
+        }
+
+        function saveOrdersToStorage(ordersList) {
+            try {
+                localStorage.setItem(STORAGE_ORDERS_KEY, JSON.stringify(ordersList));
+                return true;
+            } catch (e) {
+                showToast('Error: almacenamiento lleno en el navegador');
+                return false;
+            }
+        }
+
+        function saveOrderToHistory(showNotification = true) {
+            updateLive();
+            syncSignatureImage();
+
+            const orders = getOrdersFromStorage();
+            const nowIso = new Date().toISOString();
+
+            const recordId = editingOrderId || ('ord_' + Date.now());
+            const existingIndex = orders.findIndex(o => o.id === recordId);
+
+            const orderRecord = {
+                id: recordId,
+                folio: state.folio,
+                fechaHora: state.fechaHora,
+                cliente: state.cliente || 'Cliente Mostrador',
+                telefono: state.telefono,
+                notaRapida: state.notaRapida,
+                marca: state.marca,
+                modelo: state.modelo,
+                color: state.color,
+                imei: state.imei,
+                estadoInicial: state.estadoInicial,
+                pantalla: state.pantalla,
+                chasis: state.chasis,
+                sim: state.sim,
+                carga: state.carga,
+                enciende: state.enciende,
+                notasFisicas: state.notasFisicas,
+                servicio: state.servicio || 'Servicio técnico especializado',
+                tiempoEntrega: state.tiempoEntrega,
+                total: state.total,
+                anticipo: state.anticipo,
+                saldo: state.saldo,
+                aceptaTerminos: state.aceptaTerminos,
+                status: existingIndex >= 0 ? orders[existingIndex].status : (state.status || 'En proceso'),
+                signatureDataUrl: state.signatureDataUrl || '',
+                updatedAt: nowIso,
+                createdAt: existingIndex >= 0 ? orders[existingIndex].createdAt : nowIso
+            };
+
+            if (existingIndex >= 0) {
+                orders[existingIndex] = orderRecord;
+            } else {
+                orders.unshift(orderRecord);
+                editingOrderId = recordId;
+                state.id = recordId;
+                document.getElementById('editing-mode-pill').classList.remove('hidden');
+            }
+
+            if (saveOrdersToStorage(orders)) {
+                incrementFolioCounterIfNeeded(orderRecord.folio);
+                refreshOrdersUI();
+                if (showNotification) {
+                    showToast(`Orden ${orderRecord.folio} guardada en historial`);
+                }
+            }
+            return orderRecord;
+        }
+
+        function incrementFolioCounterIfNeeded(folioStr) {
+            const match = (folioStr || '').match(/(\d+)$/);
+            if (match) {
+                const currentNum = parseInt(match[1], 10);
+                const storedNum = parseInt(localStorage.getItem(STORAGE_COUNTER_KEY) || '1', 10);
+                if (currentNum >= storedNum) {
+                    localStorage.setItem(STORAGE_COUNTER_KEY, String(currentNum + 1));
+                }
+            }
+        }
+
+        function setHistoryFilter(statusFilter) {
+            historyStatusFilter = statusFilter;
+            document.querySelectorAll('#history-filter-buttons .filter-btn').forEach(btn => {
+                if (btn.textContent.trim() === statusFilter) {
+                    btn.className = 'filter-btn px-3 py-1.5 rounded-xl text-xs font-bold border transition bg-teal-600 text-white border-teal-500';
+                } else {
+                    btn.className = 'filter-btn px-3 py-1.5 rounded-xl text-xs font-bold border transition bg-slate-900 text-slate-300 border-slate-700 hover:border-teal-500';
+                }
+            });
+            renderOrdersHistory();
+        }
+
+        function refreshOrdersUI() {
+            const orders = getOrdersFromStorage();
+            document.getElementById('orders-count-badge').textContent = orders.length;
+
+            // Actualizar tarjetas de resumen
+            const totalOrders = orders.length;
+            const inProgress = orders.filter(o => o.status === 'En proceso').length;
+            const completed = orders.filter(o => o.status === 'Lista para entregar' || o.status === 'Entregada').length;
+            const totalRevenue = orders.reduce((acc, o) => acc + (parseFloat(o.total) || 0), 0);
+
+            document.getElementById('stat-total-orders').textContent = totalOrders;
+            document.getElementById('stat-in-progress').textContent = inProgress;
+            document.getElementById('stat-completed').textContent = completed;
+            document.getElementById('stat-total-revenue').textContent = '$' + totalRevenue.toLocaleString('es-MX', { maximumFractionDigits: 0 });
+
+            renderOrdersHistory();
+        }
+
+        function renderOrdersHistory() {
+            const container = document.getElementById('orders-list-container');
+            const query = (document.getElementById('history-search-input').value || '').trim().toLowerCase();
+            let orders = getOrdersFromStorage();
+
+            // Ordenar de más reciente a más antigua
+            orders.sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0));
+
+            // Filtrar por estado
+            if (historyStatusFilter !== 'Todas') {
+                orders = orders.filter(o => o.status === historyStatusFilter);
+            }
+
+            // Filtrar por buscador
+            if (query) {
+                orders = orders.filter(o => {
+                    const haystack = [
+                        o.folio,
+                        o.cliente,
+                        o.telefono,
+                        o.marca,
+                        o.modelo,
+                        o.imei,
+                        o.servicio
+                    ].filter(Boolean).join(' ').toLowerCase();
+                    return haystack.includes(query);
+                });
+            }
+
+            if (orders.length === 0) {
+                container.innerHTML = `
+                    <div class="bg-slate-800/60 border border-dashed border-slate-700 rounded-2xl p-8 text-center">
+                        <p class="text-sm font-bold text-slate-300">No hay órdenes que coincidan con la búsqueda</p>
+                        <p class="text-xs text-slate-400 mt-1">Crea una nueva orden desde la pestaña "+ Nueva Orden" y guárdala aquí.</p>
+                    </div>
+                `;
+                return;
+            }
+
+            container.innerHTML = orders.map(order => {
+                const equipoText = [order.marca, order.modelo].filter(Boolean).join(' ') || 'Equipo sin especificar';
+                const statusSelectClass = getStatusSelectStyle(order.status);
+                const cleanPhone = (order.telefono || '').replace(/\D/g, '');
+                const waPhone = cleanPhone.length === 10 ? '52' + cleanPhone : cleanPhone;
+
+                return `
+                <article class="bg-slate-800/90 border border-slate-700/90 rounded-2xl p-4 shadow-md space-y-3">
+                    <!-- Fila superior: Folio, Fecha y Selector rápido de Estado -->
+                    <div class="flex items-center justify-between gap-2 flex-wrap border-b border-slate-700/80 pb-2.5">
+                        <div class="flex items-center gap-2">
+                            <span class="text-xs font-extrabold bg-teal-950 text-cyan-300 border border-teal-700 px-2.5 py-1 rounded-lg">${escapeHtml(order.folio)}</span>
+                            <span class="text-xs text-slate-400">${escapeHtml(formatDisplayDateTime(order.fechaHora))}</span>
+                        </div>
+                        <select onchange="updateOrderStatus('${order.id}', this.value)" class="text-xs font-extrabold px-3 py-1.5 rounded-xl border focus:outline-none cursor-pointer ${statusSelectClass}">
+                            <option value="En proceso" ${order.status === 'En proceso' ? 'selected' : ''}>En proceso</option>
+                            <option value="Lista para entregar" ${order.status === 'Lista para entregar' ? 'selected' : ''}>Lista para entregar</option>
+                            <option value="Entregada" ${order.status === 'Entregada' ? 'selected' : ''}>Entregada</option>
+                        </select>
+                    </div>
+
+                    <!-- Datos principales -->
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                        <div>
+                            <div class="font-extrabold text-sm text-white">${escapeHtml(order.cliente)}</div>
+                            ${cleanPhone ? `
+                                <a href="https://wa.me/${waPhone}" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1 text-emerald-400 hover:text-emerald-300 font-semibold mt-0.5">
+                                    <span>WhatsApp: ${escapeHtml(order.telefono)}</span>
+                                    <span>↗</span>
+                                </a>
+                            ` : `<span class="text-slate-400">Sin teléfono</span>`}
+                        </div>
+                        <div class="sm:text-right">
+                            <div class="font-bold text-slate-200">${escapeHtml(equipoText)}</div>
+                            <div class="text-slate-400 font-mono text-[11px]">${order.imei ? 'IMEI: ' + escapeHtml(order.imei) : 'Sin IMEI'}</div>
+                        </div>
+                    </div>
+
+                    <!-- Servicio y Montos -->
+                    <div class="bg-slate-900/90 rounded-xl p-2.5 border border-slate-700/80 flex items-center justify-between gap-2 flex-wrap text-xs">
+                        <div>
+                            <span class="text-slate-400">Servicio:</span>
+                            <span class="font-bold text-cyan-300 ml-1">${escapeHtml(order.servicio)}</span>
+                        </div>
+                        <div class="flex items-center gap-3">
+                            <span><span class="text-slate-400">Total:</span> <strong class="text-white">${formatCurrency(order.total)}</strong></span>
+                            <span><span class="text-slate-400">Saldo:</span> <strong class="${order.saldo > 0 ? 'text-amber-300' : 'text-emerald-300'}">${formatCurrency(order.saldo)}</strong></span>
+                        </div>
+                    </div>
+
+                    <!-- Botones de acción por tarjeta -->
+                    <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-0.5">
+                        <button type="button" onclick="loadOrderFromHistory('${order.id}', 'view')" class="bg-teal-600 hover:bg-teal-500 text-white font-bold text-xs py-2.5 px-3 rounded-xl transition text-center">
+                            Ver / PDF
+                        </button>
+                        <button type="button" onclick="loadOrderFromHistory('${order.id}', 'edit')" class="bg-slate-700 hover:bg-slate-600 text-white font-bold text-xs py-2.5 px-3 rounded-xl transition text-center">
+                            Editar
+                        </button>
+                        <button type="button" onclick="openOrCopyOrderWhatsApp('${order.id}')" class="bg-emerald-700 hover:bg-emerald-600 text-white font-bold text-xs py-2.5 px-3 rounded-xl transition text-center">
+                            WhatsApp
+                        </button>
+                        <button type="button" onclick="confirmDeleteOrder('${order.id}', '${escapeHtml(order.folio)}')" class="bg-rose-950/90 hover:bg-rose-800 text-rose-300 hover:text-white border border-rose-800/80 font-bold text-xs py-2.5 px-3 rounded-xl transition text-center">
+                            Eliminar
+                        </button>
+                    </div>
+                </article>
+                `;
+            }).join('');
+        }
+
+        function getStatusSelectStyle(status) {
+            if (status === 'Lista para entregar') {
+                return 'bg-cyan-950 text-cyan-300 border-cyan-600';
+            }
+            if (status === 'Entregada') {
+                return 'bg-emerald-950 text-emerald-300 border-emerald-600';
+            }
+            return 'bg-amber-950 text-amber-300 border-amber-600';
+        }
+
+        function updateOrderStatus(orderId, newStatus) {
+            const orders = getOrdersFromStorage();
+            const idx = orders.findIndex(o => o.id === orderId);
+            if (idx < 0) return;
+            orders[idx].status = newStatus;
+            orders[idx].updatedAt = new Date().toISOString();
+            saveOrdersToStorage(orders);
+            refreshOrdersUI();
+            showToast(`Estado actualizado: ${newStatus}`);
+        }
+
+        function loadOrderFromHistory(orderId, mode) {
+            const orders = getOrdersFromStorage();
+            const order = orders.find(o => o.id === orderId);
+            if (!order) return;
+
+            editingOrderId = order.id;
+            state.id = order.id;
+            state.status = order.status || 'En proceso';
+            state.signatureDataUrl = order.signatureDataUrl || '';
+            hasSigned = Boolean(order.signatureDataUrl);
+
+            document.getElementById('editing-mode-pill').classList.remove('hidden');
+            document.getElementById('input-folio').value = order.folio || '';
+            document.getElementById('input-fecha-hora').value = order.fechaHora || getCurrentDateTimeLocalString();
+            document.getElementById('input-cliente').value = order.cliente || '';
+            document.getElementById('input-telefono').value = order.telefono || '';
+            document.getElementById('input-nota-rapida').value = order.notaRapida || '';
+
+            document.getElementById('input-marca').value = order.marca || '';
+            selectBrand(order.marca || '');
+            document.getElementById('input-marca').value = order.marca || '';
+
+            document.getElementById('input-modelo').value = order.modelo || '';
+            document.getElementById('input-color').value = order.color || '';
+            document.getElementById('input-imei').value = order.imei || '';
+            handleImeiInput();
+
+            document.getElementById('input-estado-inicial').value = order.estadoInicial || '';
+            setInspectionGroupValue('pantalla', order.pantalla || 'Sana');
+            setInspectionGroupValue('chasis', order.chasis || 'Buen estado');
+            setInspectionGroupValue('sim', order.sim || 'Sin chip');
+            setInspectionGroupValue('carga', order.carga || 'Funcionando');
+            setInspectionGroupValue('enciende', order.enciende || 'Sí');
+            document.getElementById('input-notas-fisicas').value = order.notasFisicas || '';
+
+            document.getElementById('input-servicio').value = order.servicio || '';
+            document.getElementById('input-tiempo').value = order.tiempoEntrega || 'Mismo día';
+            document.getElementById('input-total').value = order.total || 0;
+            document.getElementById('input-anticipo').value = order.anticipo || 0;
+            document.getElementById('check-terminos').checked = order.aceptaTerminos !== false;
+            calculateBalance();
+
+            switchMainTab('new');
+            if (mode === 'view') {
+                goToStep(5);
+                syncSignatureImage();
+                showToast(`Mostrando recibo ${order.folio}`);
+            } else {
+                goToStep(1);
+                showToast(`Editando orden ${order.folio}`);
+            }
+        }
+
+        function openOrCopyOrderWhatsApp(orderId) {
+            const orders = getOrdersFromStorage();
+            const order = orders.find(o => o.id === orderId);
+            if (!order) return;
+
+            const text = buildWhatsAppMessageFromOrder(order);
+            copyTextToClipboard(text);
+
+            const cleanPhone = (order.telefono || '').replace(/\D/g, '');
+            if (cleanPhone.length >= 10) {
+                const waPhone = cleanPhone.length === 10 ? '52' + cleanPhone : cleanPhone;
+                const url = `https://wa.me/${waPhone}?text=${encodeURIComponent(text)}`;
+                window.open(url, '_blank', 'noopener,noreferrer');
+            } else {
+                showToast('Resumen copiado al portapapeles');
+            }
+        }
+
+        // Modal de confirmación sin usar confirm() nativo
+        let pendingConfirmCallback = null;
+        function confirmDeleteOrder(orderId, folioLabel) {
+            document.getElementById('confirm-modal-title').textContent = `Eliminar Orden ${folioLabel}`;
+            document.getElementById('confirm-modal-msg').textContent = `¿Deseas eliminar permanentemente la orden ${folioLabel} del historial guardado? Esta acción no se puede deshacer.`;
+            const modal = document.getElementById('confirm-modal');
+            modal.classList.remove('hidden');
+            modal.classList.add('flex');
+
+            const okBtn = document.getElementById('confirm-modal-ok');
+            okBtn.onclick = function() {
+                deleteOrderById(orderId);
+                closeConfirmModal();
+            };
+        }
+
+        function closeConfirmModal() {
+            const modal = document.getElementById('confirm-modal');
+            modal.classList.add('hidden');
+            modal.classList.remove('flex');
+        }
+
+        function deleteOrderById(orderId) {
+            let orders = getOrdersFromStorage();
+            orders = orders.filter(o => o.id !== orderId);
+            saveOrdersToStorage(orders);
+            if (editingOrderId === orderId) {
+                editingOrderId = null;
+                document.getElementById('editing-mode-pill').classList.add('hidden');
+            }
+            refreshOrdersUI();
+            showToast('Orden eliminada del historial');
+        }
+
+        // Exportar e Importar Respaldo JSON
+        function exportBackupJSON() {
+            const orders = getOrdersFromStorage();
+            const backupPayload = {
+                business: 'CoreFix Tulum',
+                exportedAt: new Date().toISOString(),
+                totalOrders: orders.length,
+                orders: orders
+            };
+            const blob = new Blob([JSON.stringify(backupPayload, null, 2)], { type: 'application/json' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            const dateTag = new Date().toISOString().slice(0, 10);
+            a.href = url;
+            a.download = `Respaldo_CoreFix_Tulum_${dateTag}.json`;
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            URL.revokeObjectURL(url);
+            showToast('Respaldo JSON descargado');
+        }
+
+        function importBackupJSON(event) {
+            const file = event.target.files && event.target.files[0];
+            if (!file) return;
+            const reader = new FileReader();
+            reader.onload = function(e) {
+                try {
+                    const parsed = JSON.parse(e.target.result);
+                    const importedOrders = Array.isArray(parsed) ? parsed : (Array.isArray(parsed.orders) ? parsed.orders : null);
+                    if (!importedOrders) {
+                        showToast('Archivo JSON inválido');
+                        return;
+                    }
+                    const existing = getOrdersFromStorage();
+                    const mapById = new Map();
+                    existing.forEach(o => mapById.set(o.id, o));
+                    importedOrders.forEach(o => {
+                        if (o && o.id) mapById.set(o.id, o);
+                    });
+                    const merged = Array.from(mapById.values());
+                    saveOrdersToStorage(merged);
+                    refreshOrdersUI();
+                    showToast(`Respaldo importado (${importedOrders.length} órdenes)`);
+                } catch (err) {
+                    showToast('No se pudo leer el archivo JSON');
+                }
+                event.target.value = '';
+            };
+            reader.readAsText(file);
+        }
+
+        // =====================================================================
+        // GENERACIÓN DE PDF EN 1 SOLA HOJA (HTML2PDF.JS + WEB SHARE API IPHONE)
+        // =====================================================================
+        async function generateAndSharePDF() {
+            // Guarda automáticamente la orden en el historial antes de generar el PDF
+            const savedRecord = saveOrderToHistory(false);
+
+            const overlay = document.getElementById('pdf-loading-overlay');
+            overlay.classList.remove('hidden');
+            overlay.classList.add('flex');
+
+            try {
+                const offscreenWrapper = document.getElementById('pdf-offscreen-wrapper');
+                offscreenWrapper.innerHTML = '';
+
+                const originalReceipt = document.getElementById('receipt-document');
+                const clonedReceipt = originalReceipt.cloneNode(true);
+                clonedReceipt.id = 'receipt-document-clone';
+                clonedReceipt.style.width = '760px';
+                clonedReceipt.style.maxWidth = '760px';
+                clonedReceipt.style.margin = '0';
+                clonedReceipt.style.borderRadius = '8px';
+                clonedReceipt.style.boxShadow = 'none';
+
+                // Incrustar firma PNG en el clon
+                const clonedSigImg = clonedReceipt.querySelector('#rec-sig-img');
+                const clonedSigPlaceholder = clonedReceipt.querySelector('#rec-sig-placeholder');
+                if (savedRecord.signatureDataUrl && clonedSigImg) {
+                    clonedSigImg.src = savedRecord.signatureDataUrl;
+                    clonedSigImg.classList.remove('hidden');
+                    if (clonedSigPlaceholder) clonedSigPlaceholder.classList.add('hidden');
+                }
+
+                offscreenWrapper.appendChild(clonedReceipt);
+                await new Promise(resolve => setTimeout(resolve, 160));
+
+                const safeFolio = (savedRecord.folio || 'CF-001').replace(/[^a-zA-Z0-9_-]/g, '_');
+                const filename = `Orden_CoreFix_${safeFolio}.pdf`;
+
+                const opt = {
+                    margin: [8, 8, 8, 8],
+                    filename: filename,
+                    image: { type: 'jpeg', quality: 0.98 },
+                    html2canvas: { scale: 2, useCORS: true, logging: false },
+                    jsPDF: { unit: 'mm', format: 'letter', orientation: 'portrait' }
+                };
+
+                const pdfBlob = await html2pdf().set(opt).from(clonedReceipt).outputPdf('blob');
+                const pdfUrl = URL.createObjectURL(pdfBlob);
+
+                const fallbackBox = document.getElementById('pdf-fallback-box');
+                const downloadLink = document.getElementById('pdf-download-link');
+                downloadLink.href = pdfUrl;
+                downloadLink.download = filename;
+                fallbackBox.classList.remove('hidden');
+
+                const pdfFile = new File([pdfBlob], filename, { type: 'application/pdf' });
+                if (navigator.canShare && navigator.canShare({ files: [pdfFile] })) {
+                    overlay.classList.add('hidden');
+                    overlay.classList.remove('flex');
+                    await navigator.share({
+                        files: [pdfFile],
+                        title: `Orden de Servicio ${savedRecord.folio} - CoreFix Tulum`,
+                        text: `Comprobante de recepción CoreFix Tulum (${savedRecord.folio})`
+                    });
+                    showToast('Orden guardada y PDF compartido');
+                } else {
+                    downloadLink.click();
+                    overlay.classList.add('hidden');
+                    overlay.classList.remove('flex');
+                    showToast('Orden guardada y PDF descargado');
+                }
+            } catch (err) {
+                console.error('Error al generar PDF:', err);
+                overlay.classList.add('hidden');
+                overlay.classList.remove('flex');
+                if (err && err.name === 'AbortError') {
+                    showToast('Orden guardada · PDF listo abajo');
+                } else {
+                    showToast('Orden guardada · Usa el enlace de descarga');
+                }
+            }
+        }
+
+        // =====================================================================
+        // RESUMEN FORMATEADO PARA WHATSAPP
+        // =====================================================================
+        function buildWhatsAppMessageFromOrder(o) {
+            const equipo = [o.marca, o.modelo].filter(Boolean).join(' ') || 'No especificado';
+            return [
+                `*COREFIX TULUM — ORDEN DE SERVICIO*`,
+                `*Folio:* ${o.folio} | *Fecha:* ${formatDisplayDateTime(o.fechaHora)}`,
+                `*Cliente:* ${o.cliente || 'Cliente Mostrador'}`,
+                `*Equipo:* ${equipo}${o.color ? ' (' + o.color + ')' : ''}`,
+                o.imei ? `*IMEI/Serie:* ${o.imei}` : null,
+                `*Inspección:* Pantalla ${o.pantalla}, Chasis ${o.chasis}, SIM ${o.sim}, Carga ${o.carga}, Enciende: ${o.enciende}`,
+                o.notasFisicas ? `*Obs. físicas:* ${o.notasFisicas}` : null,
+                `*Servicio:* ${o.servicio || 'Servicio técnico'} (${o.tiempoEntrega || 'Mismo día'})`,
+                `*Costo Total:* ${formatCurrency(o.total)} | *Anticipo:* ${formatCurrency(o.anticipo)}`,
+                `*Saldo Contra Entrega:* ${formatCurrency(o.saldo)}`,
+                ``,
+                `_Condiciones: El proceso deja el equipo limpio de fábrica (sin respaldo previo). Garantía válida mientras se use normalmente; se invalida si se formatea/restablece de fábrica o se instalan actualizaciones del sistema._`,
+                `WhatsApp CoreFix Tulum: 951 903 6909`
+            ].filter(Boolean).join('\n');
+        }
+
+        function copyWhatsAppSummary() {
+            updateLive();
+            const text = buildWhatsAppMessageFromOrder(state);
+            copyTextToClipboard(text);
+            showToast('Resumen copiado para WhatsApp');
+        }
+
+        function copyTextToClipboard(text) {
+            const tempTextarea = document.createElement('textarea');
+            tempTextarea.value = text;
+            tempTextarea.style.position = 'fixed';
+            tempTextarea.style.left = '-9999px';
+            document.body.appendChild(tempTextarea);
+            tempTextarea.select();
+            document.execCommand('copy');
+            document.body.removeChild(tempTextarea);
+        }
+
+        // =====================================================================
+        // REINICIAR FORMULARIO PARA NUEVA ORDEN LIMPIA
+        // =====================================================================
+        function resetOrder(notify = false) {
+            editingOrderId = null;
+            state.id = null;
+            state.status = 'En proceso';
+            document.getElementById('editing-mode-pill').classList.add('hidden');
+
+            initFolioAndDateTime();
+            document.getElementById('input-cliente').value = '';
+            document.getElementById('input-telefono').value = '';
+            document.getElementById('input-nota-rapida').value = '';
+            document.getElementById('input-marca').value = '';
+            document.getElementById('input-modelo').value = '';
+            document.getElementById('input-color').value = '';
+            document.getElementById('input-imei').value = '';
+            document.getElementById('imei-counter').textContent = '0 / 15 dígitos';
+            document.getElementById('imei-counter').className = 'text-[11px] font-bold text-slate-300 bg-slate-700 px-2 py-0.5 rounded-md';
+            document.getElementById('input-estado-inicial').value = '';
+            document.getElementById('input-notas-fisicas').value = '';
+            document.getElementById('input-servicio').value = '';
+            document.getElementById('input-tiempo').value = 'Mismo día';
+            document.getElementById('input-total').value = '';
+            document.getElementById('input-anticipo').value = '';
+            document.getElementById('display-saldo-form').textContent = '$0.00 MXN';
+            document.getElementById('pdf-fallback-box').classList.add('hidden');
+
+            document.querySelectorAll('.brand-btn, .srv-btn, .lock-btn').forEach(btn => {
+                btn.classList.remove('bg-teal-600', 'text-white', 'border-teal-400');
+                btn.classList.add('bg-slate-900', 'text-slate-200', 'border-slate-600');
+            });
+
+            state.total = 0;
+            state.anticipo = 0;
+            state.saldo = 0;
+
+            initDefaultInspectionButtons();
+            clearSignature();
+            updateLive();
+            goToStep(1);
+            if (notify) {
+                showToast(`Lista para nueva orden (${state.folio})`);
+            }
+        }
+
+        function escapeHtml(str) {
+            return String(str || '')
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#39;');
+        }
+
+        // =====================================================================
+        // NOTIFICACIÓN TOAST
+        // =====================================================================
+        let toastTimer = null;
+        function showToast(message) {
+            const toast = document.getElementById('toast');
+            const text = document.getElementById('toast-text');
+            text.textContent = message;
+            toast.classList.remove('opacity-0', 'translate-y-4');
+            clearTimeout(toastTimer);
+            toastTimer = setTimeout(() => {
+                toast.classList.add('opacity-0', 'translate-y-4');
+            }, 2800);
+        }
+    </script>
+</body>
+</html>
